@@ -909,6 +909,7 @@ pub(crate) async fn api_health(
     let g = gw_state().lock().await;
     let telegram_running = g.telegram.as_ref().is_some_and(|h| !h.is_finished());
     let discord_running = g.discord.as_ref().is_some_and(|h| !h.is_finished());
+    let rooms_running = g.rooms.as_ref().is_some_and(|h| !h.is_finished());
     let telegram_username = g.telegram_username.clone();
     let telegram_error = g.telegram_error.clone();
     drop(g);
@@ -984,6 +985,9 @@ pub(crate) async fn api_health(
         },
         "discord": {
             "running": discord_running,
+        },
+        "rooms": {
+            "running": rooms_running,
         },
         "model": active_model,
         "thinking_level": thinking_level,

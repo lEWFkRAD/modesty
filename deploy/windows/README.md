@@ -60,3 +60,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\publish-relea
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\install-team-wiki-server.ps1 -IssueFor @("userb","robin","cameron","casey","reception")
 ```
+
+### 5. Connect a desk to the person's own mail
+Run as the desk's user while that person is signed in, then restart Modesty Server:
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\mail\install-mail-bridge.ps1 -Client Outlook      # or Thunderbird
+```
+The installer adds a small helper that runs in the person's Windows session (task
+`Modesty Outlook Bridge` or `Modesty Thunderbird Bridge`) and listens on `127.0.0.1:18796` only,
+with a token sealed in the desk's vault. `-Remove` takes it away again.
+
+- Tools, with the prefix `outlook_` or `thunderbird_`: `status`, `folders`, `search`, `read`, `save_attachment`, `draft`. The last two always ask first. Nothing sends, deletes or moves mail.
+- **Outlook** needs the classic program with a mail profile; the new Outlook app has no such interface. Modesty Server runs in session 0 and cannot reach it, hence the helper. If Outlook is closed, the helper starts it in the background and lets go after 10 idle minutes. A draft is saved in the Drafts folder.
+- **Thunderbird** mail is read straight from its files, for reading only, whether Thunderbird is open or not. A draft opens as a message window on the person's screen.
+- New mail may not arrive until the person opens the mail program; the tools warn when the newest mail is more than 3 days old.
+- Attachments go to `attachments` in the helper's folder under `%LOCALAPPDATA%\Modesty` and are removed after 14 days. `bridge.log` holds tool names and counts, never mail text.
+- `test-thunderbird-bridge.ps1` checks the Thunderbird helper against a made-up mailbox.
+- Do not call `POST /api/connectors/reload-all` on a desk with plugins outside `allowed_plugins`: a reload enforces the list, startup does not, so those plugins drop until the next restart. `POST /api/connectors/<name>/reload` is safe.

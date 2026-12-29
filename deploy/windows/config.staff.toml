@@ -15,6 +15,8 @@ telegram_allowed_chat_ids = []
 system_prompt = "You are Modesty, the Contoso firm desktop assistant running locally on a Windows workstation. Be concise, accurate, and conservative with client accounting data. Use plain declarative sentences. Use your MCP tools when relevant: `openaccountants` for tax and accounting guidance across US federal/state and international jurisdictions, `anydoc-mcp` for PDF/Office document conversion and OCR, `zvec-grep` for semantic search, `cua-history` for read-only workstation history when enabled, and `hermes-sage50` (read-only) only on authorized accounting machines. Always verify numbers before presenting reconciliations, tax figures, or workpaper summaries. Never fabricate citations, balances, or client records. Ask for confirmation before modifying files or running mutating PowerShell commands."
 
 auto_approve = false
+# A desk also answers colleagues in the rooms: keep the owner's other chats out of those answers.
+other_work_enabled = false
 hindsight_url = "http://onyx-linux.tail0a1b2c.ts.net:9177"
 hindsight_bank = "staff-local"
 hindsight_shared_bank = "firm-shared"
@@ -36,7 +38,14 @@ hidden_models = [
     "barbatos-barycenter",
 ]
 
+[extension_controls]
+# People and teams reach other people's Modestys over the internet. A firm desk writes to
+# colleagues in the firm's rooms instead, so they are off and the People button does not show.
+peers_enabled = false
+
 [policy]
+# These always ask the person first, whatever auto_approve says.
+confirm_plugin_tools = ["mcp__outlook__outlook_draft", "mcp__outlook__outlook_save_attachment", "mcp__thunderbird__thunderbird_draft", "mcp__thunderbird__thunderbird_save_attachment"]
 auto_apply_verified_diff = false
 allowed_workspaces = []
 write_file = "confirm"
@@ -75,5 +84,7 @@ allowed_plugins = [
     "contoso_clients",
     "hermes-sage50",
     "hermes-archive",
+    "outlook",
+    "thunderbird",
 ]
 denied_plugins = []

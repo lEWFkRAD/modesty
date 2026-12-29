@@ -60,6 +60,8 @@ pub struct HindsightClient {
     health_probe: SharedProbe<(bool, String)>,
 }
 
+pub(crate) const NO_MEMORIES_FOUND: &str = "No matching Hindsight memories found.";
+
 impl HindsightClient {
     pub fn new(config: &ModestyConfig) -> Self {
         let http = reqwest::Client::builder()
@@ -231,14 +233,14 @@ impl HindsightClient {
             if let (Err(e1), Err(_)) = (priv_res, shared_res) {
                 return Err(e1);
             }
-            return Ok("No matching Hindsight memories found.".to_string());
+            return Ok(NO_MEMORIES_FOUND.to_string());
         }
 
         let lines = self
             .recall_single_bank(&self.bank, query, budget, max_tokens)
             .await?;
         if lines.is_empty() {
-            Ok("No matching Hindsight memories found.".to_string())
+            Ok(NO_MEMORIES_FOUND.to_string())
         } else {
             Ok(lines.join("\n"))
         }

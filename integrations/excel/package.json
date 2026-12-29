@@ -1,0 +1,14 @@
+{
+  "name": "modesty-excel",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Modesty's side panel for Excel on Windows.",
+  "scripts": {
+    "test": "node --test broker/server.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

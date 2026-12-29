@@ -678,6 +678,45 @@ impl ModestyRuntime {
         sections.join("\n\n")
     }
 
+    /// What Modesty knows, for a place that answers without her tools: her voice, the user, the
+    /// orders and her memory, from the same files and with the same caps as the full prompt.
+    /// `question` is also looked up in long-term memory. Nothing is written.
+    pub async fn knowledge_without_tools(&self, question: &str) -> String {
+        const CUT: &str = "[... truncated ...]";
+        let data_dir = self.data_dir_path();
+        let memory = strip_generated_prompt_sections(self.read_memory_file("MEMORY.md").trim());
+        let mut sections: Vec<String> = [
+            ("Your voice", self.read_memory_file("SOUL.md"), 2_048),
+            ("The user", self.read_memory_file("USER.md"), 2_048),
+            (
+                "Firm orders",
+                read_orders_md_capped(&firm_orders_md_path(&data_dir)),
+                8_192,
+            ),
+            (
+                "General orders",
+                read_orders_md_capped(&orders_md_path(&data_dir)),
+                2_048,
+            ),
+            ("What you remember", memory, 3_072),
+        ]
+        .into_iter()
+        .filter(|(_, text, _)| !text.trim().is_empty())
+        .map(|(title, text, cap)| {
+            format!("## {title}\n{}", cap_prompt_section(text.trim(), cap, CUT))
+        })
+        .collect();
+        if !self.hindsight.base_url.is_empty() {
+            let query: String = question.chars().take(500).collect();
+            if let Some(found) = self.hindsight.recall_for_turn(query).await {
+                if !found.trim().is_empty() && found != crate::memory::NO_MEMORIES_FOUND {
+                    sections.push(format!("## Found in long-term memory\n{found}"));
+                }
+            }
+        }
+        sections.join("\n\n")
+    }
+
     /// Read-only snapshot of the exact frozen system prompt, pinned guardrails, and active
     /// tool specs used by offline/live RSI eval gating without mutating runtime state.
     pub async fn rsi_prompt_spec(

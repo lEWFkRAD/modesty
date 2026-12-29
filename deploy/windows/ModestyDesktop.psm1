@@ -266,7 +266,8 @@ function New-ModestyShortcuts {
         [Parameter(Mandatory)][string]$DesktopExe,
         [Parameter(Mandatory)][string]$WorkingDir,
         [Parameter(Mandatory)][string[]]$Links,
-        [string]$IconPath = ''
+        [string]$IconPath = '',
+        [string]$Arguments = ''
     )
 
     $shell = New-Object -ComObject WScript.Shell
@@ -279,6 +280,7 @@ function New-ModestyShortcuts {
             }
             $sc = $shell.CreateShortcut($lnk)
             $sc.TargetPath = $DesktopExe
+            if ($Arguments) { $sc.Arguments = $Arguments }
             $sc.WorkingDirectory = $WorkingDir
             $sc.Description = 'Modesty'
             if ($IconPath -and (Test-Path -LiteralPath $IconPath -PathType Leaf)) {
@@ -372,6 +374,65 @@ function Install-ModestyDesktop {
     $links = @($ShortcutDirs | Where-Object { $_ } | ForEach-Object { Join-Path $_ 'Modesty.lnk' })
     if ($links.Count -gt 0) {
         [void](New-ModestyShortcuts -DesktopExe $installedExe -WorkingDir $InstallRoot -Links $links -IconPath $iconPath)
+    }
+
+    # The confirm card for chat-room requests starts with each sign-in. It stays out of
+    # sight until someone asks this desk's Modesty for something.
+    $startupDir = [Environment]::GetFolderPath('Startup')
+    if ($startupDir) {
+        [void](New-ModestyShortcuts -DesktopExe $installedExe -WorkingDir $InstallRoot `
+            -Links @(Join-Path $startupDir 'Modesty Requests.lnk') -IconPath $iconPath -Arguments '--requests')
+        # Start it now, and again within five minutes if it ever stops. A second copy ends itself.
+        try {
+            $cardTask = 'Modesty Requests Card'
+            # The task runs a copy at a path that stays the same, so the task itself never changes:
+            # an update without administrator rights may not replace an existing task.
+            $cardDir = Join-Path $InstallRoot 'desktop-card'
+            $cardExe = Join-Path $cardDir 'modesty-desktop.exe'
+            $cardArgs = '--requests'
+            $have = Get-ScheduledTask -TaskName $cardTask -ErrorAction SilentlyContinue
+            if (-not $have -or $have.Actions[0].Execute -ne $cardExe -or $have.Actions[0].Arguments -ne $cardArgs) {
+                $cardAction = New-ScheduledTaskAction -Execute $cardExe -Argument $cardArgs -WorkingDirectory $InstallRoot
+                $cardTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 5)
+                $cardSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -DontStopOnIdleEnd -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -StartWhenAvailable
+                # Not USERDOMAIN: outside a desktop sign-in it can name the workgroup, which is no account.
+                $cardUser = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive
+                try {
+                    Register-ScheduledTask -TaskName $cardTask -Action $cardAction -Trigger $cardTrigger -Settings $cardSettings -Principal $cardUser -Description 'Keeps the Modesty request card running' -Force -ErrorAction Stop | Out-Null
+                } catch {
+                    # The old task stays; the card is still replaced and started below.
+                    Write-Warning "The request card's task could not be changed: $($_.Exception.Message)"
+                }
+            }
+            # The card of the version before would keep the new one from starting.
+            Get-CimInstance Win32_Process -Filter "Name='modesty-desktop.exe'" |
+                Where-Object { $_.CommandLine -match '--requests' } |
+                ForEach-Object {
+                    Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+                    Wait-Process -Id $_.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
+                }
+            New-Item -ItemType Directory -Force -Path $cardDir | Out-Null
+            Get-ChildItem -LiteralPath $cardDir -Filter '*.old' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path -LiteralPath $cardExe) -or (Get-FileHash -LiteralPath $cardExe -Algorithm SHA256).Hash -ne $actualBinHash) {
+                Copy-Item -LiteralPath $installedExe -Destination "$cardExe.new" -Force -ErrorAction Stop
+                # A running program can be renamed but not overwritten.
+                if (Test-Path -LiteralPath $cardExe) { Move-Item -LiteralPath $cardExe -Destination "$cardExe.$([guid]::NewGuid().ToString('N')).old" -Force -ErrorAction Stop }
+                Move-Item -LiteralPath "$cardExe.new" -Destination $cardExe -Force -ErrorAction Stop
+            }
+            # Windows ignores a start while it still counts the old card as running.
+            for ($i = 0; $i -lt 20; $i++) {
+                Start-Sleep -Milliseconds 500
+                if ((Get-ScheduledTask -TaskName $cardTask -ErrorAction SilentlyContinue).State -ne 'Running') { break }
+            }
+            $have = Get-ScheduledTask -TaskName $cardTask -ErrorAction SilentlyContinue
+            if ($have -and $have.Actions[0].Execute -eq $cardExe) {
+                Start-ScheduledTask -TaskName $cardTask
+            } else {
+                Start-Process -FilePath $cardExe -ArgumentList $cardArgs -WorkingDirectory $InstallRoot
+            }
+        } catch {
+            Write-Warning "The request card's task could not be set up: $($_.Exception.Message)"
+        }
     }
 
     # Prune older unused binary slots (a slot held open by a running window is

@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<OfficeApp xmlns="http://schemas.microsoft.com/office/appforoffice/1.1"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0"
+  xmlns:ov="http://schemas.microsoft.com/office/taskpaneappversionoverrides"
+  xsi:type="TaskPaneApp">
+  <Id>3b53ff6c-bfd1-4634-b1b8-e1d0f7251223</Id>
+  <Version>1.0.0.0</Version>
+  <ProviderName>Modesty</ProviderName>
+  <DefaultLocale>en-US</DefaultLocale>
+  <DisplayName DefaultValue="Modesty for Excel"/>
+  <Description DefaultValue="Work with Modesty inside Excel: ask questions, drop files, and let her edit the workbook."/>
+  <IconUrl DefaultValue="https://localhost:8788/assets/icon-32.png"/>
+  <HighResolutionIconUrl DefaultValue="https://localhost:8788/assets/icon-64.png"/>
+  <SupportUrl DefaultValue="https://localhost:8788"/>
+  <AppDomains>
+    <AppDomain>https://localhost:8788</AppDomain>
+  </AppDomains>
+  <Hosts>
+    <Host Name="Workbook"/>
+  </Hosts>
+  <DefaultSettings>
+    <SourceLocation DefaultValue="https://localhost:8788/taskpane.html"/>
+  </DefaultSettings>
+  <Permissions>ReadWriteDocument</Permissions>
+  <VersionOverrides xmlns="http://schemas.microsoft.com/office/taskpaneappversionoverrides" xsi:type="VersionOverridesV1_0">
+    <Hosts>
+      <Host xsi:type="Workbook">
+        <DesktopFormFactor>
+          <GetStarted>
+            <Title resid="GetStarted.Title"/>
+            <Description resid="GetStarted.Description"/>
+            <LearnMoreUrl resid="GetStarted.LearnMoreUrl"/>
+          </GetStarted>
+          <FunctionFile resid="Taskpane.Url"/>
+          <ExtensionPoint xsi:type="PrimaryCommandSurface">
+            <OfficeTab id="TabHome">
+              <Group id="Modesty.Group">
+                <Label resid="Modesty.GroupLabel"/>
+                <Icon>
+                  <bt:Image size="16" resid="Icon.16"/>
+                  <bt:Image size="32" resid="Icon.32"/>
+                  <bt:Image size="80" resid="Icon.80"/>
+                </Icon>
+                <Control xsi:type="Button" id="Modesty.OpenPane">
+                  <Label resid="Modesty.OpenPane.Label"/>
+                  <Supertip>
+                    <Title resid="Modesty.OpenPane.Label"/>
+                    <Description resid="Modesty.OpenPane.Tooltip"/>
+                  </Supertip>
+                  <Icon>
+                    <bt:Image size="16" resid="Icon.16"/>
+                    <bt:Image size="32" resid="Icon.32"/>
+                    <bt:Image size="80" resid="Icon.80"/>
+                  </Icon>
+                  <Action xsi:type="ShowTaskpane">
+                    <TaskpaneId>ButtonId1</TaskpaneId>
+                    <SourceLocation resid="Taskpane.Url"/>
+                  </Action>
+                </Control>
+              </Group>
+            </OfficeTab>
+          </ExtensionPoint>
+        </DesktopFormFactor>
+      </Host>
+    </Hosts>
+    <Resources>
+      <bt:Images>
+        <bt:Image id="Icon.16" DefaultValue="https://localhost:8788/assets/icon-16.png"/>
+        <bt:Image id="Icon.32" DefaultValue="https://localhost:8788/assets/icon-32.png"/>
+        <bt:Image id="Icon.80" DefaultValue="https://localhost:8788/assets/icon-80.png"/>
+      </bt:Images>
+      <bt:Urls>
+        <bt:Url id="Taskpane.Url" DefaultValue="https://localhost:8788/taskpane.html"/>
+        <bt:Url id="GetStarted.LearnMoreUrl" DefaultValue="https://localhost:8788"/>
+      </bt:Urls>
+      <bt:ShortStrings>
+        <bt:String id="GetStarted.Title" DefaultValue="Modesty for Excel"/>
+        <bt:String id="Modesty.GroupLabel" DefaultValue="Modesty"/>
+        <bt:String id="Modesty.OpenPane.Label" DefaultValue="Open Modesty"/>
+      </bt:ShortStrings>
+      <bt:LongStrings>
+        <bt:String id="GetStarted.Description" DefaultValue="Open the Modesty side panel to chat, drop files, read workbook context, and write edits."/>
+        <bt:String id="Modesty.OpenPane.Tooltip" DefaultValue="Open the Modesty Excel side panel."/>
+      </bt:LongStrings>
+    </Resources>
+  </VersionOverrides>
+</OfficeApp>

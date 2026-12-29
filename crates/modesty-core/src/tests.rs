@@ -696,12 +696,15 @@ fn windows_staff_firm_config_and_scopes_enforce_defaults_and_migration_locks() {
             "hindsight_bank = \"staff-local\"",
             "hindsight_bank = \"staff-robin-work\"",
         )
-        .replace("auto_approve = false", "auto_approve = true");
+        .replace("auto_approve = false", "auto_approve = true")
+        .replace("peers_enabled = false", "peers_enabled = true");
     std::fs::write(dir.join("config.toml"), legacy_user_text).unwrap();
 
     let loaded = ModestyConfig::load(Some(&dir.join("config.toml"))).unwrap();
     assert!(loaded.firm_config_active);
     assert_eq!(loaded.model, "glimmer-1.5-abliterated");
+    // A desk cannot switch People back on by itself.
+    assert!(!loaded.extension_controls.peers_enabled);
     assert_eq!(
         ModestyConfig::expand_path(&loaded.data_dir),
         crate::config::default_modesty_data_dir()
@@ -718,6 +721,18 @@ fn windows_staff_firm_config_and_scopes_enforce_defaults_and_migration_locks() {
         .plugin_policy
         .check_manifest("openaccountants", false)
         .is_ok());
+    // The desk's own mail program may connect; anything that writes asks first.
+    for mail in ["outlook", "thunderbird"] {
+        assert!(loaded.plugin_policy.check_manifest(mail, false).is_ok());
+        for tool in ["draft", "save_attachment"] {
+            assert!(loaded
+                .policy
+                .plugin_tool_always_confirms(mail, &format!("{mail}_{tool}")));
+        }
+        assert!(!loaded
+            .policy
+            .plugin_tool_always_confirms(mail, &format!("{mail}_read")));
+    }
     assert!(loaded
         .plugin_policy
         .check_manifest("hermes-sage50", true)

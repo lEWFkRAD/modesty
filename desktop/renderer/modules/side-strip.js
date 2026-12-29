@@ -1,6 +1,7 @@
 /* Modesty Desktop — the strip at the side.
  * Every place has its own button that is always there: Chats, Pieces, People,
- * Tools, and Find and Settings at the bottom. What runs and the websites are
+ * Firm (when this computer belongs to a firm), Tools, and Find and Settings at
+ * the bottom. What runs and the websites are
  * rows in Tools; the strip itself only says when Modesty waits for an OK.
  * It is as narrow as its pictures; a name shows when its button is pointed at.
  *
@@ -21,6 +22,7 @@
     chats: '<path d="M3 3.500h10A1.500 1.500 0 0114.500 5v6a1.500 1.500 0 01-1.500 1.500H6.500L3 15v-2.500A1.500 1.500 0 011.500 11V5A1.500 1.500 0 013 3.500z"/>',
     pieces: '<rect x="2" y="2.300" width="5" height="5" rx="1"/><rect x="9" y="2.300" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/>',
     people: '<circle cx="6" cy="5.500" r="2.200"/><path d="M2 13.200c0-2.400 1.700-3.900 4-3.900s4 1.500 4 3.900M10.700 3.600a2 2 0 010 3.900M12 9.700c1.300.500 2.100 1.700 2.100 3.500"/>',
+    firm: '<rect x="2.6" y="2.2" width="10.8" height="11.6" rx="1"/><path d="M5.600 5.200h1.400M9 5.200h1.400M5.600 8h1.400M9 8h1.400M6.700 13.800v-2.800h2.600v2.800"/>',
     tools: '<path d="M2.800 13.200l5.400-5.400M7.600 5.200a3.100 3.100 0 014.300-2.900L10 4.200 11.800 6l1.900-1.900a3.100 3.100 0 01-4.300 3.900"/>',
     find: '<circle cx="7" cy="7" r="4.600"/><path d="M10.500 10.500L14 14"/>',
     settings: '<circle cx="8" cy="8" r="2.200"/><path d="M8 1.900v1.700M8 12.400v1.700M1.900 8h1.700M12.400 8h1.700M3.700 3.700l1.200 1.200M11.100 11.100l1.200 1.200M12.300 3.700l-1.200 1.200M4.900 11.100l-1.200 1.200"/>',
@@ -31,6 +33,7 @@
     { id: 'chats', label: 'Chats', keys: 'Ctrl+B' },
     { id: 'pieces', label: 'Pieces', keys: 'Ctrl+Shift+A' },
     { id: 'people', label: 'People' },
+    { id: 'firm', label: 'Firm' },
     { id: 'tools', label: 'Tools', deck: true },
     { id: 'find', label: 'Find', keys: 'Ctrl+K', low: true },
     { id: 'settings', label: 'Settings', low: true },
@@ -127,6 +130,7 @@
   function placeOf(view) {
     if (view === 'work') return 'pieces';
     if (view === 'people') return 'people';
+    if (view === 'firm') return 'firm';
     if (SETTINGS_VIEWS.has(view)) return 'settings';
     return 'chats';
   }
@@ -172,6 +176,7 @@
     pieces: () => host.switchView(view() === 'work' ? 'chat' : 'work'),
     people: () => people()?.open?.(),
     find: () => mods().Omnibox?.toggle?.(),
+    firm: () => host.switchView(view() === 'firm' ? 'chat' : 'firm'),
     settings: () => host.switchView(lastSettings),
   }[id]);
 
@@ -420,6 +425,12 @@
     key('people').classList.toggle('hidden', !folk);
     const unread = num(folk?.unread?.());
     badge('people', unread ? (unread > 99 ? '99+' : String(unread)) : '');
+    // The Firm page (modules/firm-view.js) keeps its button in the hidden sidebar up to date.
+    const firm = $('#nav-firm');
+    const waits = $('#nav-firm-count');
+    key('firm').classList.toggle('hidden', !firm || firm.classList.contains('hidden'));
+    key('firm').classList.toggle('is-live', Boolean(firm?.classList.contains('has-unread')));
+    badge('firm', waits && !waits.classList.contains('hidden') ? waits.textContent : '');
     badge('settings', $('#sidebar-update-badge') && !$('#sidebar-update-badge').classList.contains('hidden') ? '1' : '');
 
     const title = $('#header-title')?.textContent?.trim() || '';
@@ -567,7 +578,7 @@
 
     const seen = new MutationObserver(later);
     seen.observe(document.body, { attributes: true, attributeFilter: ['data-active-view', 'data-people-open'] });
-    for (const id of ['sessions', 'header-title', 'approval-count', 'subagents-pill-btn', 'jobs-pill-btn', 'bg-tasks-btn', 'sidebar-update-badge']) {
+    for (const id of ['sessions', 'header-title', 'approval-count', 'subagents-pill-btn', 'jobs-pill-btn', 'bg-tasks-btn', 'sidebar-update-badge', 'nav-firm']) {
       const el = document.getElementById(id);
       if (el) seen.observe(el, { attributes: true, childList: true, characterData: true, subtree: true });
     }

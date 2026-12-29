@@ -19,6 +19,7 @@ mod auth_gate_tests;
 mod client_conn;
 mod connectors;
 mod doc_reader;
+mod excel;
 mod main_home;
 #[cfg(test)]
 mod main_home_tests;
@@ -49,7 +50,7 @@ pub use connectors::resolve_python_binary;
 pub use oauth::refresh_expiring_oauth_plugins;
 pub use telegram::{
     autostart_configured_gateways, autostart_configured_gateways_with_state, run_discord_gateway,
-    run_telegram_gateway,
+    run_rooms_gateway, run_telegram_gateway,
 };
 
 /// Build a `reqwest::Client` with explicit connect/request timeouts and optional
@@ -129,8 +130,10 @@ pub(crate) use routes::{
     },
 };
 pub(crate) use telegram::{
-    api_configure_discord, api_configure_sms, api_configure_telegram, api_gateways_status,
-    api_sms_twilio, gw_state,
+    api_configure_discord, api_configure_rooms, api_configure_sms, api_configure_telegram,
+    api_gateways_status, api_rooms_approval_decide, api_rooms_direct, api_rooms_list,
+    api_rooms_messages, api_rooms_react, api_rooms_request_decide, api_rooms_requests,
+    api_rooms_save, api_rooms_send, api_rooms_upload, api_sms_twilio, gw_state,
 };
 pub(crate) use web::{
     api_decide_stream, api_health, api_icon_dark_png, api_icon_light_png, api_icon_png,
@@ -257,6 +260,9 @@ const VOICE_STT_BODY_LIMIT: usize = 12 * 1024 * 1024;
 const VOICE_TTS_BODY_LIMIT: usize = 1024 * 1024;
 const DOC_READER_BODY_LIMIT: usize = 36 * 1024 * 1024;
 const UPLOAD_BODY_LIMIT: usize = 160 * 1024 * 1024;
+
+/// A file handed into a room: a little above the 48 MB a room takes.
+const ROOM_FILE_BODY_LIMIT: usize = 50 * 1024 * 1024;
 
 fn json_limited(
     route: axum::routing::MethodRouter<AppState>,
@@ -674,6 +680,10 @@ pub fn build_router_with_state(state: AppState) -> Router {
             json_limited(post(api_openai_chat_completions)),
         )
         .route("/api/oneshot", json_limited(post(api_oneshot)))
+        .route("/api/excel/health", get(excel::api_excel_health))
+        .route("/api/excel/activity", get(excel::api_excel_activity))
+        .route("/api/excel/cancel", post(excel::api_excel_cancel))
+        .route("/api/excel/ingest", post(excel::api_excel_ingest))
         .route(
             "/api/doc-reader/status",
             get(doc_reader::api_doc_reader_status),
@@ -716,6 +726,27 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/gateways", get(api_gateways_status))
         .route("/api/gateways/telegram", post(api_configure_telegram))
         .route("/api/gateways/discord", post(api_configure_discord))
+        .route("/api/gateways/rooms", post(api_configure_rooms))
+        .route("/api/rooms", get(api_rooms_list))
+        .route("/api/rooms/{id}/messages", get(api_rooms_messages))
+        .route("/api/rooms/{id}/send", post(api_rooms_send))
+        .route("/api/rooms/{id}/react", post(api_rooms_react))
+        .route("/api/rooms/direct", post(api_rooms_direct))
+        .route(
+            "/api/rooms/media/upload",
+            post(api_rooms_upload)
+                .layer(axum::extract::DefaultBodyLimit::max(ROOM_FILE_BODY_LIMIT)),
+        )
+        .route("/api/rooms/media/save", post(api_rooms_save))
+        .route("/api/rooms/requests", get(api_rooms_requests))
+        .route(
+            "/api/rooms/requests/{id}/decide",
+            post(api_rooms_request_decide),
+        )
+        .route(
+            "/api/rooms/approvals/{id}/decide",
+            post(api_rooms_approval_decide),
+        )
         .route("/api/gateways/sms", post(api_configure_sms))
         .route("/api/sms/twilio", post(api_sms_twilio))
         .route("/api/people", get(people::api_people))

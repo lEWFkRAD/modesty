@@ -800,6 +800,20 @@ for line in sys.stdin:
 }
 
 #[test]
+fn format_tool_call_result_keeps_the_snapshot_id_that_clicks_need() {
+    let mut result = json!({
+        "content": [{"type": "text", "text": "- [3] Button \"Save\""}],
+        "structuredContent": {"snapshot_id": "snap-41", "elements": [{"label": "Save"}]}
+    });
+    let out = format_tool_call_result("computer-use", "get_window_state", &result).unwrap();
+    assert_eq!(out, "- [3] Button \"Save\"\nsnapshot_id: snap-41");
+
+    result["content"][0]["text"] = json!("snapshot_id: snap-41");
+    let out = format_tool_call_result("computer-use", "get_window_state", &result).unwrap();
+    assert_eq!(out, "snapshot_id: snap-41", "not said twice");
+}
+
+#[test]
 fn format_tool_call_result_omits_undecodable_image_blocks() {
     let placeholder = "[tool_image_error: oversized or undecodable image omitted]";
     let bad_data = "!!!not-valid-base64!!!";

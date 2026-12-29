@@ -280,6 +280,7 @@ const VIEW_TITLES = {
   chat: 'Chat',
   people: 'People',
   work: 'Pieces',
+  firm: 'Firm',
   memory: 'Memory',
   gateways: 'Channels',
   approvals: 'Permissions',
@@ -1239,6 +1240,7 @@ function switchView(name) {
     $('#header-title').textContent = VIEW_TITLES[name] || 'Modesty';
   }
   window.StudioModules?.WorkWall?.onViewChange?.(name);
+  window.StudioModules?.FirmView?.onViewChange?.(name);
   if (name === 'memory') loadMemory();
   if (name === 'gateways') loadGateways();
   if (name === 'approvals') { loadApprovals(); loadSettings(); }

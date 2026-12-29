@@ -1,3 +1,7 @@
+// A window program: without this, Windows opens a black console next to the app, and closing
+// that console ends the app.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
@@ -38,16 +42,27 @@ const ALLOWED_OPEN_EXTS: &[&str] = &[
 
 #[derive(Debug)]
 enum UserEvent {
-    Ipc { id: u64, cmd: String, args: Value },
-    IpcReply { id: u64, ok: bool, payload: Value },
+    Ipc {
+        id: u64,
+        cmd: String,
+        args: Value,
+    },
+    IpcReply {
+        id: u64,
+        ok: bool,
+        payload: Value,
+    },
     OpenExternal(String),
     PermissionDenied(&'static str),
     FocusWebView,
     RevealWindow,
+    /// What is waiting for the owner in the chat rooms (requests mode only).
+    RoomRequests(Value),
 }
 
 struct AppConfig {
     widget_mode: bool,
+    requests_mode: bool,
     api_base: String,
     api_token: String,
     bind_addr: String,
@@ -423,12 +438,23 @@ fn tcp_reachable(addr: &str) -> bool {
         .is_some()
 }
 
+/// Keeps a console program from opening a window of its own on Windows.
+fn no_console(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 fn ensure_local_backend(api_base: &str, bind_addr: &str) -> Option<Child> {
     if !is_loopback_url(api_base) || tcp_reachable(bind_addr) {
         return None;
     }
     let bin = resolve_modesty_bin()?;
-    let mut child = Command::new(bin)
+    let mut child = no_console(&mut Command::new(bin))
         .args(["serve", "--bind", bind_addr])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1050,7 +1076,7 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
 }
 
 fn run_quiet(program: &Path, args: &[&str]) -> Result<(), String> {
-    let status = Command::new(program)
+    let status = no_console(&mut Command::new(program))
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1202,13 +1228,207 @@ fn guarded_script(label: &str, body: &str) -> String {
     )
 }
 
+const REQUESTS_CARD_W: f64 = 380.0;
+const REQUESTS_CARD_H: f64 = 176.0;
+const REQUESTS_POLL: Duration = Duration::from_secs(2);
+
+/// Ask the local Modesty what is waiting for the owner. A plain HTTP/1.0 request, so
+/// the answer ends when the connection closes. Anything unexpected gives `None`.
+fn fetch_room_requests(api_base: &str, token: &str) -> Option<Value> {
+    use std::io::Read;
+    use std::net::ToSocketAddrs;
+
+    let parsed = url::Url::parse(api_base).ok()?;
+    if parsed.scheme() != "http" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_string();
+    let port = parsed.port_or_known_default()?;
+    let addr = (host.as_str(), port).to_socket_addrs().ok()?.next()?;
+    let timeout = Duration::from_secs(5);
+    let mut stream = TcpStream::connect_timeout(&addr, timeout).ok()?;
+    stream.set_read_timeout(Some(timeout)).ok()?;
+    stream.set_write_timeout(Some(timeout)).ok()?;
+    let auth = if token.is_empty() {
+        String::new()
+    } else {
+        format!("Authorization: Bearer {token}\r\n")
+    };
+    let request = format!(
+        "GET /api/rooms/requests HTTP/1.0\r\nHost: {host}:{port}\r\n{auth}Accept: application/json\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut raw = Vec::new();
+    stream.take(1024 * 1024).read_to_end(&mut raw).ok()?;
+    parse_room_requests_response(&raw)
+}
+
+fn parse_room_requests_response(raw: &[u8]) -> Option<Value> {
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&raw[..split]).ok()?;
+    let status = head.lines().next()?.split_whitespace().nth(1)?;
+    if status != "200" {
+        return None;
+    }
+    serde_json::from_slice(&raw[split + 4..]).ok()
+}
+
+fn room_request_count(payload: &Value) -> usize {
+    ["requests", "approvals"]
+        .iter()
+        .map(|k| {
+            payload
+                .get(k)
+                .and_then(|v| v.as_array())
+                .map_or(0, Vec::len)
+        })
+        .sum()
+}
+
+/// Keep the card up to date: pass on every list that has something in it, and the
+/// first empty one after that so the card can close.
+fn spawn_room_requests_poll(api_base: String, token: String, proxy: EventLoopProxy<UserEvent>) {
+    std::thread::spawn(move || {
+        let mut had_items = false;
+        loop {
+            let payload = fetch_room_requests(&api_base, &token)
+                .unwrap_or_else(|| json!({"requests": [], "approvals": []}));
+            let has_items = room_request_count(&payload) > 0;
+            if (has_items || had_items)
+                && proxy.send_event(UserEvent::RoomRequests(payload)).is_err()
+            {
+                return;
+            }
+            had_items = has_items;
+            std::thread::sleep(REQUESTS_POLL);
+        }
+    });
+}
+
+/// Show the card without taking the keyboard away from what the person is typing in.
+#[cfg(windows)]
+fn show_without_focus(window: &Window) {
+    use tao::platform::windows::WindowExtWindows;
+
+    #[link(name = "user32", kind = "raw-dylib")]
+    extern "system" {
+        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+    }
+    const SW_SHOWNOACTIVATE: i32 = 4;
+    // SAFETY: the HWND belongs to this live window and the call is synchronous.
+    unsafe {
+        ShowWindow(window.hwnd(), SW_SHOWNOACTIVATE);
+    }
+}
+
+#[cfg(not(windows))]
+fn show_without_focus(window: &Window) {
+    window.set_visible(true);
+}
+
+/// Take the card off the screen. On Windows it was shown behind the window library's
+/// back, so the library still believes it is hidden and would not hide it again.
+#[cfg(windows)]
+fn hide_card(window: &Window) {
+    use tao::platform::windows::WindowExtWindows;
+
+    #[link(name = "user32", kind = "raw-dylib")]
+    extern "system" {
+        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+    }
+    const SW_HIDE: i32 = 0;
+    // SAFETY: the HWND belongs to this live window and the call is synchronous.
+    unsafe {
+        ShowWindow(window.hwnd(), SW_HIDE);
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_card(window: &Window) {
+    window.set_visible(false);
+}
+
+/// Only one card per signed-in person: the lock is held for as long as this runs.
+#[cfg(windows)]
+fn take_requests_lock() -> Option<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = modesty_dir();
+    let _ = fs::create_dir_all(&dir);
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(dir.join("requests-card.lock"))
+        .ok()
+}
+
+type ScreenArea = (tao::dpi::PhysicalPosition<i32>, tao::dpi::PhysicalSize<u32>);
+
+/// The part of the window's screen that the taskbar leaves free.
+#[cfg(windows)]
+fn work_area(window: &Window) -> Option<ScreenArea> {
+    use tao::platform::windows::WindowExtWindows;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct MonitorInfo {
+        size: u32,
+        monitor: Rect,
+        work: Rect,
+        flags: u32,
+    }
+    #[link(name = "user32", kind = "raw-dylib")]
+    extern "system" {
+        fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
+        fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
+    }
+    const MONITOR_DEFAULTTOPRIMARY: u32 = 1;
+    let mut info = MonitorInfo {
+        size: std::mem::size_of::<MonitorInfo>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the HWND belongs to this live window, and `info` is a MONITORINFO of the
+    // size it states that outlives the call.
+    let ok = unsafe {
+        GetMonitorInfoW(
+            MonitorFromWindow(window.hwnd(), MONITOR_DEFAULTTOPRIMARY),
+            &mut info,
+        )
+    };
+    let work = info.work;
+    let width = u32::try_from(work.right - work.left).ok()?;
+    let height = u32::try_from(work.bottom - work.top).ok()?;
+    (ok != 0 && width > 0 && height > 0).then(|| {
+        (
+            tao::dpi::PhysicalPosition::new(work.left, work.top),
+            tao::dpi::PhysicalSize::new(width, height),
+        )
+    })
+}
+
+/// Other systems keep windows clear of their bars themselves.
+#[cfg(not(windows))]
+fn work_area(_window: &Window) -> Option<ScreenArea> {
+    None
+}
+
 fn snap_widget(window: &Window, corner: &str) -> Option<(i32, i32)> {
     let monitor = window
         .current_monitor()
         .or_else(|| window.primary_monitor())?;
     let scale = monitor.scale_factor();
-    let m_pos = monitor.position().to_logical::<f64>(scale);
-    let m_sz = monitor.size().to_logical::<f64>(scale);
+    let (m_pos, m_sz) = work_area(window).unwrap_or_else(|| (monitor.position(), monitor.size()));
+    let m_pos = m_pos.to_logical::<f64>(scale);
+    let m_sz = m_sz.to_logical::<f64>(scale);
     let w_sz = window.outer_size().to_logical::<f64>(scale);
     let (x, y) = match corner {
         "top-left" => (m_pos.x + WIDGET_EDGE_MARGIN, m_pos.y + WIDGET_EDGE_MARGIN),
@@ -1371,7 +1591,7 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
         }
         "desktop:launch-hologram" => {
             let res = if let Some(bin) = find_sibling_binary("modesty-hologram") {
-                match Command::new(bin)
+                match no_console(&mut Command::new(bin))
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -1427,6 +1647,7 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
                     let proxy_bg = proxy.clone();
                     std::thread::spawn(move || {
                         let mut c = Command::new(&bin);
+                        no_console(&mut c);
                         c.args([
                             "update",
                             "install",
@@ -1584,6 +1805,19 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
                 window.set_always_on_top(pinned);
             }
             send_ipc_reply(webview, id, true, &next);
+        }
+        "requests:show" => {
+            if cfg.requests_mode {
+                let _ = snap_widget(window, "bottom-right");
+                show_without_focus(window);
+            }
+            send_ipc_reply(webview, id, true, &Value::Bool(true));
+        }
+        "requests:hide" => {
+            if cfg.requests_mode {
+                hide_card(window);
+            }
+            send_ipc_reply(webview, id, true, &Value::Bool(true));
         }
         "widget:hide" => {
             window.set_minimized(true);
@@ -1749,14 +1983,26 @@ fn skip_covered_background(window: &Window) {
 fn main() -> wry::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("modesty-desktop {APP_VERSION} (Native Rust WebView Shell)\nUsage: modesty-desktop [--widget] [--version] [--help]");
+        println!("modesty-desktop {APP_VERSION} (Native Rust WebView Shell)\nUsage: modesty-desktop [--widget] [--requests] [--version] [--help]");
         return Ok(());
     }
     if args.iter().any(|a| a == "-V" || a == "--version") {
         println!("modesty-desktop {APP_VERSION}");
         return Ok(());
     }
-    let widget_mode = args.iter().any(|a| a == "--widget");
+    // The confirm card for chat-room requests: a small widget-style window that stays
+    // hidden until something is waiting.
+    let requests_mode = args.iter().any(|a| a == "--requests");
+    let widget_mode = requests_mode || args.iter().any(|a| a == "--widget");
+    #[cfg(windows)]
+    let _requests_lock = if requests_mode {
+        match take_requests_lock() {
+            Some(lock) => Some(lock),
+            None => return Ok(()),
+        }
+    } else {
+        None
+    };
 
     #[cfg(target_os = "linux")]
     {
@@ -1833,6 +2079,7 @@ fn main() -> wry::Result<()> {
 
     let cfg = AppConfig {
         widget_mode,
+        requests_mode,
         api_base,
         api_token,
         bind_addr,
@@ -1845,7 +2092,17 @@ fn main() -> wry::Result<()> {
     let proxy = event_loop.create_proxy();
 
     let mut wb = WindowBuilder::new().with_window_icon(load_window_icon(desktop_dir.as_deref()));
-    wb = if widget_mode {
+    wb = if requests_mode {
+        wb.with_title("Modesty Requests")
+            .with_inner_size(LogicalSize::new(REQUESTS_CARD_W, REQUESTS_CARD_H))
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_background_color((0, 0, 0, 0))
+            .with_resizable(false)
+            .with_always_on_top(true)
+            .with_focused(false)
+            .with_visible(false)
+    } else if widget_mode {
         let wp = load_widget_prefs();
         let compact = wp.get("compact").and_then(|v| v.as_bool()).unwrap_or(false);
         let pinned = wp.get("pinned").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -1882,6 +2139,13 @@ fn main() -> wry::Result<()> {
         }
     };
     #[cfg(windows)]
+    let wb = if requests_mode {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        wb.with_skip_taskbar(true)
+    } else {
+        wb
+    };
+    #[cfg(windows)]
     let wb = if glass_window && !widget_mode {
         use tao::platform::windows::WindowBuilderExtWindows;
         std::env::set_var("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "00000000");
@@ -1900,7 +2164,9 @@ fn main() -> wry::Result<()> {
     #[cfg(target_os = "linux")]
     skip_covered_background(&window);
 
-    if widget_mode {
+    if requests_mode {
+        let _ = snap_widget(&window, "bottom-right");
+    } else if widget_mode {
         let wp = load_widget_prefs();
         if let (Some(x), Some(y)) = (
             wp.get("x").and_then(|v| v.as_i64()),
@@ -1927,7 +2193,9 @@ fn main() -> wry::Result<()> {
     let ipc_proxy = proxy.clone();
     let ext_proxy = proxy.clone();
     let perm_proxy = proxy.clone();
-    let start_url = if widget_mode {
+    let start_url = if requests_mode {
+        "modesty://localhost/widget/requests.html"
+    } else if widget_mode {
         "modesty://localhost/widget/widget.html"
     } else {
         "modesty://localhost/renderer/index.html"
@@ -1950,7 +2218,7 @@ fn main() -> wry::Result<()> {
         })
         .with_transparent(widget_mode || glass_window)
         .with_clipboard(true)
-        .with_focused(true)
+        .with_focused(!requests_mode)
         .with_initialization_script(bridge_script(&bridge_key))
         .with_custom_protocol("modesty".into(), move |_id, req| {
             let path = req.uri().path();
@@ -1992,12 +2260,15 @@ fn main() -> wry::Result<()> {
         .with_on_page_load_handler({
             let load_proxy = proxy.clone();
             let is_widget = widget_mode;
+            let is_requests = requests_mode;
             move |ev, _| {
                 if matches!(ev, wry::PageLoadEvent::Finished) {
                     if !is_widget {
                         let _ = load_proxy.send_event(UserEvent::RevealWindow);
                     }
-                    let _ = load_proxy.send_event(UserEvent::FocusWebView);
+                    if !is_requests {
+                        let _ = load_proxy.send_event(UserEvent::FocusWebView);
+                    }
                 }
             }
         })
@@ -2013,7 +2284,11 @@ fn main() -> wry::Result<()> {
         builder.build_gtk(vbox)?
     };
 
-    let _ = webview.focus();
+    if requests_mode {
+        spawn_room_requests_poll(cfg.api_base.clone(), cfg.api_token.clone(), proxy.clone());
+    } else {
+        let _ = webview.focus();
+    }
 
     if !widget_mode {
         // Fallback if the page-load handler never fires (stalled web
@@ -2055,6 +2330,17 @@ fn main() -> wry::Result<()> {
             }
             Event::UserEvent(UserEvent::RevealWindow) => {
                 window.set_visible(true);
+            }
+            Event::UserEvent(UserEvent::RoomRequests(payload)) => {
+                // The page decides whether the card shows; it asks through
+                // `requests:show` and `requests:hide`.
+                let js = guarded_script(
+                    "room-requests",
+                    &format!(
+                        "window.__modestyIpcEmit && window.__modestyIpcEmit('requests:update', {payload});"
+                    ),
+                );
+                let _ = webview.evaluate_script(&js);
             }
             Event::UserEvent(UserEvent::PermissionDenied(kind)) => {
                 let payload = json!({ "kind": kind });
@@ -2136,6 +2422,20 @@ mod tests {
         assert_eq!(utc_stamp(at(951_782_399)), "2000-02-28T23:59:59Z");
         assert_eq!(utc_stamp(at(951_782_400)), "2000-02-29T00:00:00Z");
         assert_eq!(utc_stamp(at(1_798_146_846)), "2026-12-24T21:14:06Z");
+    }
+
+    #[test]
+    fn room_requests_answer_is_read_only_when_it_is_a_200() {
+        let ok = b"HTTP/1.0 200 OK\r\ncontent-type: application/json\r\n\r\n{\"requests\":[{\"id\":\"a\"}],\"approvals\":[]}";
+        let payload = parse_room_requests_response(ok).expect("payload");
+        assert_eq!(room_request_count(&payload), 1);
+        assert!(parse_room_requests_response(b"HTTP/1.0 401 Unauthorized\r\n\r\n{}").is_none());
+        assert!(parse_room_requests_response(b"HTTP/1.0 200 OK\r\n\r\nnot json").is_none());
+        assert!(parse_room_requests_response(b"garbage").is_none());
+        assert_eq!(
+            room_request_count(&json!({"requests": [], "approvals": []})),
+            0
+        );
     }
 
     #[test]

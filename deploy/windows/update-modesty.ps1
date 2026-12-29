@@ -132,31 +132,50 @@ Get-Process -Name "modesty" -ErrorAction SilentlyContinue | ForEach-Object {
 Start-Sleep -Milliseconds 700
 
 # 3. Install fleet-owned payload (never touches user config.toml, vault, sessions, audit, or opt-in plugins)
-Copy-Item -Path $SrcBin -Destination $DestBin -Force
-
-$FirmCfg = Join-Path $ReleaseDir "config.firm.toml"
-if (Test-Path $FirmCfg) {
-    Copy-Item -Path $FirmCfg -Destination (Join-Path $DataDir "config.firm.toml") -Force
-}
-$FirmScopes = Join-Path $ReleaseDir "scopes.staff.toml"
-if (Test-Path $FirmScopes) {
-    Copy-Item -Path $FirmScopes -Destination (Join-Path $DataDir "scopes.toml") -Force
-}
-foreach ($p in @("anydoc-mcp.toml", "openaccountants.toml", "zvec-grep.toml")) {
-    $srcP = Join-Path $ReleaseDir "plugins\$p"
-    if (Test-Path $srcP) { Copy-Item -Path $srcP -Destination (Join-Path $PluginsDir $p) -Force }
-}
-if ((Test-Path "C:\ProgramData\Contoso\Cua\bin\cua-driver.exe") -and (Test-Path (Join-Path $ReleaseDir "plugins\cua-history.toml"))) {
-    Copy-Item -Path (Join-Path $ReleaseDir "plugins\cua-history.toml") -Destination (Join-Path $PluginsDir "cua-history.toml") -Force
-}
-
-$RelSkills = Join-Path $ReleaseDir "skills"
-if (Test-Path $RelSkills) {
-    Get-ChildItem -Path $RelSkills -Directory | ForEach-Object {
-        if (Test-Path (Join-Path $_.FullName "SKILL.md")) {
-            Copy-Item -Path $_.FullName -Destination (Join-Path $SkillsDir $_.Name) -Recurse -Force
+# Whatever goes wrong here, the desk must not be left without a running server.
+try {
+    # A virus scanner or a late child process can hold the file for a moment.
+    for ($try = 1; ; $try++) {
+        try { Copy-Item -Path $SrcBin -Destination $DestBin -Force; break } catch {
+            if ($try -ge 20) { throw }
+            Get-Process -Name "modesty" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 500
         }
     }
+
+    $FirmCfg = Join-Path $ReleaseDir "config.firm.toml"
+    if (Test-Path $FirmCfg) {
+        Copy-Item -Path $FirmCfg -Destination (Join-Path $DataDir "config.firm.toml") -Force
+    }
+    $FirmScopes = Join-Path $ReleaseDir "scopes.staff.toml"
+    if (Test-Path $FirmScopes) {
+        Copy-Item -Path $FirmScopes -Destination (Join-Path $DataDir "scopes.toml") -Force
+    }
+    foreach ($p in @("anydoc-mcp.toml", "openaccountants.toml", "zvec-grep.toml")) {
+        $srcP = Join-Path $ReleaseDir "plugins\$p"
+        if (Test-Path $srcP) { Copy-Item -Path $srcP -Destination (Join-Path $PluginsDir $p) -Force }
+    }
+    if ((Test-Path "C:\ProgramData\Contoso\Cua\bin\cua-driver.exe") -and (Test-Path (Join-Path $ReleaseDir "plugins\cua-history.toml"))) {
+        Copy-Item -Path (Join-Path $ReleaseDir "plugins\cua-history.toml") -Destination (Join-Path $PluginsDir "cua-history.toml") -Force
+    }
+
+    $RelSkills = Join-Path $ReleaseDir "skills"
+    if (Test-Path $RelSkills) {
+        Get-ChildItem -Path $RelSkills -Directory | ForEach-Object {
+            if (Test-Path (Join-Path $_.FullName "SKILL.md")) {
+                Copy-Item -Path $_.FullName -Destination (Join-Path $SkillsDir $_.Name) -Recurse -Force
+            }
+        }
+    }
+} catch {
+    $why = $_.Exception.Message
+    Write-Log "UPDATE FAILED while copying $TargetVersion, starting the previous version again: $why"
+    if ($BackupBin -and (Test-Path $BackupBin)) {
+        try { Copy-Item -Path $BackupBin -Destination $DestBin -Force } catch { Write-Log "WARNING: could not restore modesty.exe: $($_.Exception.Message)" }
+    }
+    if ($task) { Start-ScheduledTask -TaskName "Modesty Server" }
+    else { Start-Process -FilePath $DestBin -ArgumentList @("serve", "--bind", $BindAddr) -WindowStyle Hidden }
+    throw "Update to $TargetVersion failed: $why"
 }
 
 # 4. Restart and health-check (with automatic binary rollback)

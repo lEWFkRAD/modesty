@@ -22,6 +22,7 @@ pub(crate) struct GatewayHandles {
     pub(crate) telegram_error: Option<String>,
     pub(crate) telegram_parse_mode: Option<String>,
     pub(crate) discord: Option<JoinHandle<()>>,
+    pub(crate) rooms: Option<JoinHandle<()>>,
     pub(crate) sms_sessions: HashMap<String, (String, std::time::Instant)>,
 }
 
@@ -81,6 +82,26 @@ pub(crate) struct DiscordConfigReq {
 }
 
 #[derive(Debug, Deserialize)]
+pub(crate) struct RoomsConfigReq {
+    #[serde(default)]
+    homeserver: String,
+    #[serde(default)]
+    access_token: String,
+    /// The sign-in of the person at this desk, so the app can show the rooms and send
+    /// as them. Left out or blank: the saved one stays.
+    #[serde(default)]
+    person_access_token: String,
+    /// Left out or blank: the saved owner stays.
+    #[serde(default)]
+    owner: Option<String>,
+    /// Left out: the saved list stays. Given, even empty: it replaces the list.
+    #[serde(default)]
+    allowed_users: Option<String>,
+    #[serde(default = "default_true_gw")]
+    enable: bool,
+}
+
+#[derive(Debug, Deserialize)]
 pub(crate) struct SmsConfigReq {
     #[serde(default)]
     account_sid: String,
@@ -134,6 +155,19 @@ pub(crate) async fn api_gateways_status(State(rt): State<Arc<ModestyRuntime>>) -
         .get_unscoped("discord", "allowed_users")
         .unwrap_or("")
         .to_string();
+    let rooms_configured = vault.get_unscoped("rooms", "access_token").is_some();
+    let rooms_homeserver = vault
+        .get_unscoped("rooms", "homeserver")
+        .unwrap_or("")
+        .to_string();
+    let rooms_owner = vault
+        .get_unscoped("rooms", "owner")
+        .unwrap_or("")
+        .to_string();
+    let rooms_allowed = vault
+        .get_unscoped("rooms", "allowed_users")
+        .unwrap_or("")
+        .to_string();
     let sms_configured = vault.get_unscoped("sms", "account_sid").is_some()
         || vault.get_unscoped("sms", "allowed_from").is_some();
     let sms_from = vault
@@ -149,6 +183,7 @@ pub(crate) async fn api_gateways_status(State(rt): State<Arc<ModestyRuntime>>) -
     let g = gw_state().lock().await;
     let tg_running = g.telegram.as_ref().is_some_and(|h| !h.is_finished());
     let dc_running = g.discord.as_ref().is_some_and(|h| !h.is_finished());
+    let rooms_running = g.rooms.as_ref().is_some_and(|h| !h.is_finished());
 
     Json(json!({
         "telegram": {
@@ -164,6 +199,13 @@ pub(crate) async fn api_gateways_status(State(rt): State<Arc<ModestyRuntime>>) -
             "running": dc_running,
             "channel_ids": dc_channels,
             "allowed_user_ids": dc_users,
+        },
+        "rooms": {
+            "configured": rooms_configured,
+            "running": rooms_running,
+            "homeserver": rooms_homeserver,
+            "owner": rooms_owner,
+            "allowed_users": rooms_allowed,
         },
         "sms": {
             "configured": sms_configured,
@@ -413,9 +455,101 @@ pub(crate) async fn api_configure_sms(
     ))
 }
 
+/// Save the rooms settings in the vault and (re)start the rooms gateway.
+pub(crate) async fn api_configure_rooms(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(req): Json<RoomsConfigReq>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let err = |e: anyhow::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    if !req.homeserver.trim().is_empty() && !rooms_homeserver_ok(&req.homeserver) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "the rooms server address must be https".to_string(),
+        ));
+    }
+    let (token, homeserver, owner, allowed_users) = {
+        let mut vault = rt.vault.write().await;
+        if !req.access_token.trim().is_empty() {
+            vault
+                .set("rooms", "access_token", req.access_token.trim())
+                .map_err(|e| err(e.into()))?;
+        }
+        if !req.person_access_token.trim().is_empty() {
+            vault
+                .set(
+                    "rooms",
+                    "person_access_token",
+                    req.person_access_token.trim(),
+                )
+                .map_err(|e| err(e.into()))?;
+        }
+        if !req.homeserver.trim().is_empty() {
+            vault
+                .set("rooms", "homeserver", req.homeserver.trim())
+                .map_err(|e| err(e.into()))?;
+        }
+        if let Some(owner) = req.owner.as_deref().map(str::trim) {
+            if !owner.is_empty() {
+                vault
+                    .set("rooms", "owner", owner)
+                    .map_err(|e| err(e.into()))?;
+            }
+        }
+        if let Some(allowed) = req.allowed_users.as_deref() {
+            vault
+                .set("rooms", "allowed_users", allowed.trim())
+                .map_err(|e| err(e.into()))?;
+        }
+        (
+            vault
+                .get_unscoped("rooms", "access_token")
+                .map(|s| s.to_string()),
+            vault
+                .get_unscoped("rooms", "homeserver")
+                .map(|s| s.to_string()),
+            vault
+                .get_unscoped("rooms", "owner")
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            vault
+                .get_unscoped("rooms", "allowed_users")
+                .unwrap_or("")
+                .to_string(),
+        )
+    };
+    rt.sync_redactor().await;
+
+    let mut g = gw_state().lock().await;
+    if let Some(old) = g.rooms.take() {
+        old.abort();
+    }
+    let mut started = false;
+    let mut error = None;
+    if req.enable {
+        if owner.is_empty() {
+            error = Some(ROOMS_NEEDS_OWNER);
+        } else if let (Some(tok), Some(hs)) = (token, homeserver) {
+            let allowed = parse_str_csv(&allowed_users);
+            let rt_clone = rt.clone();
+            g.rooms = Some(tokio::spawn(async move {
+                if let Err(e) = run_rooms_gateway(rt_clone, hs, tok, owner, allowed).await {
+                    warn!("rooms gateway exited: {e}");
+                }
+            }));
+            started = true;
+        }
+    }
+    Ok(Json(
+        json!({"ok": true, "running": started, "error": error}),
+    ))
+}
+
 mod bot;
 mod discord;
 mod format;
+mod rooms;
+mod rooms_view;
 mod sms;
 
 pub use bot::run_telegram_gateway;
@@ -424,6 +558,13 @@ pub(crate) use bot::{handle_telegram_update, telegram_file_url};
 pub use discord::run_discord_gateway;
 #[cfg(test)]
 pub(crate) use discord::{discord_message_tags_bot, strip_discord_bot_mentions};
+pub use rooms::run_rooms_gateway;
+pub(crate) use rooms::{api_rooms_approval_decide, api_rooms_request_decide, api_rooms_requests};
+pub(crate) use rooms::{rooms_homeserver_ok, ROOMS_NEEDS_OWNER};
+pub(crate) use rooms_view::{
+    api_rooms_direct, api_rooms_list, api_rooms_messages, api_rooms_react, api_rooms_save,
+    api_rooms_send, api_rooms_upload,
+};
 pub(crate) use sms::api_sms_twilio;
 
 /// Auto-start any configured Telegram/Discord gateways stored in `vault.enc`.
@@ -472,7 +613,7 @@ pub(crate) fn sms_sender_allowed(allowed: &[String], from: &str) -> bool {
 pub async fn autostart_configured_gateways_with_state(state: AppState) {
     let runtime = state.runtime.clone();
     let config_allowed = runtime.config.telegram_allowed_chat_ids.clone();
-    let (tg, dc) = {
+    let (tg, dc, rooms_cfg) = {
         let vault = runtime.vault.read().await;
         let vault_allowed = parse_i64_csv(
             vault
@@ -495,7 +636,20 @@ pub async fn autostart_configured_gateways_with_state(state: AppState) {
                 parse_str_csv(vault.get_unscoped("discord", "allowed_users").unwrap_or("")),
             )
         });
-        (tg, dc)
+        let rooms_cfg = match (
+            vault.get_unscoped("rooms", "access_token"),
+            vault.get_unscoped("rooms", "homeserver"),
+            vault.get_unscoped("rooms", "owner"),
+        ) {
+            (Some(tok), Some(hs), Some(owner)) if !owner.trim().is_empty() => Some((
+                tok.to_string(),
+                hs.to_string(),
+                owner.trim().to_string(),
+                parse_str_csv(vault.get_unscoped("rooms", "allowed_users").unwrap_or("")),
+            )),
+            _ => None,
+        };
+        (tg, dc, rooms_cfg)
     };
     let mut g = gw_state().lock().await;
     if let Some((tok, allowed)) = tg {
@@ -514,6 +668,16 @@ pub async fn autostart_configured_gateways_with_state(state: AppState) {
             g.discord = Some(tokio::spawn(async move {
                 if let Err(e) = run_discord_gateway(rt, tok, channels, users).await {
                     warn!("discord gateway exited: {e}");
+                }
+            }));
+        }
+    }
+    if let Some((tok, hs, owner, allowed)) = rooms_cfg {
+        if g.rooms.as_ref().is_none_or(|h| h.is_finished()) {
+            let rt = runtime.clone();
+            g.rooms = Some(tokio::spawn(async move {
+                if let Err(e) = run_rooms_gateway(rt, hs, tok, owner, allowed).await {
+                    warn!("rooms gateway exited: {e}");
                 }
             }));
         }

@@ -78,7 +78,7 @@ test('the row in Tools counts what runs and says when Modesty waits for an OK', 
 });
 
 test('the strip has no button for what runs or for websites; both are the first rows in Tools', () => {
-  assert.deepEqual(strip.PLACES.map((p) => p.label), ['Chats', 'Pieces', 'People', 'Tools', 'Find', 'Settings']);
+  assert.deepEqual(strip.PLACES.map((p) => p.label), ['Chats', 'Pieces', 'People', 'Firm', 'Tools', 'Find', 'Settings']);
   assert.deepEqual(strip.TOOLS.slice(0, 2).map((t) => t.label), ["What's running", 'My websites']);
   assert.match(read('renderer/modules/harness-ergonomics.js'), /data-place="tools"/);
 });
@@ -93,7 +93,7 @@ test('every page lights the button that leads to it', () => {
   const views = [...read('renderer/index.html').matchAll(/<section class="view[^"]*" id="view-([a-z]+)"/g)].map((m) => m[1]);
   assert.ok(views.length >= 12);
   for (const v of views) {
-    const want = { chat: 'chats', work: 'pieces', people: 'people' }[v] || 'settings';
+    const want = { chat: 'chats', work: 'pieces', people: 'people', firm: 'firm' }[v] || 'settings';
     assert.equal(strip.placeOf(v), want, v);
   }
   assert.equal(strip.placeOf('people'), 'people');

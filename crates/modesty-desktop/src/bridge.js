@@ -83,6 +83,13 @@
     setSize: (width, height) => invoke('window:set-size', { width: Number(width), height: Number(height) }),
   };
 
+  window.modestyRequests = {
+    getConfig: () => invoke('widget:get-config'),
+    show: () => invoke('requests:show'),
+    hide: () => invoke('requests:hide'),
+    onUpdate: (cb) => on('requests:update', cb),
+  };
+
   window.modestyWidget = {
     getConfig: () => invoke('widget:get-config'),
     setPrefs: (patch) => invoke('widget:set-prefs', patch || {}),

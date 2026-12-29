@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self' modesty:; object-src 'none'; base-uri 'none'; img-src 'self' modesty: data:; style-src 'self' modesty:; script-src 'self' modesty:; connect-src 'self' modesty: http://127.0.0.1:* http://localhost:* http://[::1]:*;"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Modesty Requests</title>
+    <link rel="stylesheet" href="requests.css" />
+  </head>
+  <body>
+    <main class="card" id="card" hidden>
+      <div class="top">
+        <span class="who" id="who"></span>
+        <span class="count" id="count"></span>
+      </div>
+      <p class="text" id="text"></p>
+      <div class="actions">
+        <button type="button" class="yes" id="yes">Do it</button>
+        <button type="button" class="no" id="no">Not now</button>
+      </div>
+    </main>
+    <script src="../renderer/modules/utils.js"></script>
+    <script src="requests.js"></script>
+  </body>
+</html>

@@ -419,6 +419,15 @@ pub(crate) fn format_tool_call_result(plugin: &str, tool: &str, result: &Value) 
             }
         }
     }
+    // The computer-use driver takes an element number only together with the id of the snapshot it
+    // came from, and gives that id only in the structured part.
+    if let Some(id) = result
+        .pointer("/structuredContent/snapshot_id")
+        .and_then(|v| v.as_str())
+        .filter(|id| !text.is_empty() && !text.contains(*id))
+    {
+        text.push_str(&format!("\nsnapshot_id: {id}"));
+    }
     if text.is_empty() {
         // Never dump raw base64 image payloads (including error-only image blocks) into history.
         text = scrub_inline_image_data(result).to_string();

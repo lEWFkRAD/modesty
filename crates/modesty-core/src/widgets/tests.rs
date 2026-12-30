@@ -362,6 +362,9 @@ fn the_mouse_fits_every_phone() {
         (Size::Medium, 292.0, 141.0),
         (Size::Medium, 280.0, 200.0),
         (Size::Medium, 420.0, 150.0),
+        (Size::Large, 292.0, 311.0),
+        (Size::Large, 364.0, 382.0),
+        (Size::Large, 300.0, 520.0),
     ] {
         let (widget, _) = mouse::at(size, &Default::default(), clock).unwrap();
         let none = BTreeSet::new();
@@ -393,13 +396,16 @@ fn the_mouse_stands_on_the_wallpaper() {
         helpers,
         ..Default::default()
     };
-    for (n, width, height) in [
-        (0, 170.0, 170.0),
-        (0, 141.0, 141.0),
-        (4, 170.0, 170.0),
-        (0, 170.0, 220.0),
+    for (size, n, width, height) in [
+        (Size::Small, 0, 170.0, 170.0),
+        (Size::Small, 0, 141.0, 141.0),
+        (Size::Small, 4, 170.0, 170.0),
+        (Size::Small, 0, 170.0, 220.0),
+        (Size::Large, 0, 364.0, 382.0),
+        (Size::Large, 4, 364.0, 382.0),
+        (Size::Large, 0, 292.0, 311.0),
     ] {
-        let (widget, _) = mouse::at(Size::Small, &helpers(n), clock).unwrap();
+        let (widget, _) = mouse::at(size, &helpers(n), clock).unwrap();
         let none = BTreeSet::new();
         let look = Look {
             width,
@@ -505,7 +511,7 @@ fn the_mouse_does_what_modesty_does() {
     ];
     let mut seen = BTreeSet::new();
     for (name, glance, clock, words, chat) in cases {
-        for size in [Size::Small, Size::Medium] {
+        for size in [Size::Small, Size::Medium, Size::Large] {
             let clock = moment(clock).unwrap();
             let (widget, opens) = mouse::at(size, &glance, clock).unwrap();
             assert_eq!((widget.size, opens.as_deref()), (size, chat), "{name}");

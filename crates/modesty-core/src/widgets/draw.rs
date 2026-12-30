@@ -127,7 +127,7 @@ pub fn draw(widget: &Widget, look: &Look<'_>) -> Option<Drawn> {
     if let Some(photo) = widget
         .photo
         .as_ref()
-        .filter(|_| look.see_through && widget.size == Size::Small)
+        .filter(|_| look.see_through && widget.size != Size::Medium)
     {
         return photo::alone(photo, widget.size.points(), &mut pixmap).then_some(Drawn {
             png: see_through_png_of(&pixmap)?,

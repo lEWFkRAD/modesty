@@ -112,6 +112,9 @@ pub(crate) struct ShowReq {
     /// The phone can show what is behind the widget.
     #[serde(default)]
     see_through: bool,
+    /// The same for a large one: a phone has to know what is behind that much of it.
+    #[serde(default)]
+    see_through_big: bool,
     /// The `tag` of the picture that the phone already has.
     have: Option<String>,
 }
@@ -142,12 +145,16 @@ async fn shown(rt: &Arc<ModestyRuntime>, id: &str, req: ShowReq) -> Result<Value
     let looking = kept && rt.look_up_new_widget(&found).await;
     let (usual_w, usual_h) = found.widget.size.points();
     let size = (req.width.unwrap_or(usual_w), req.height.unwrap_or(usual_h));
+    let see_through = match found.widget.size {
+        widgets::Size::Large => req.see_through_big,
+        _ => req.see_through,
+    };
     let drawn = drawn(
         &found,
         size,
         req.scale.unwrap_or(2.0),
         now,
-        (req.own_clocks, req.see_through),
+        (req.own_clocks, see_through),
     )
     .await?;
     let spots = serde_json::to_value(&drawn.spots).map_err(|e| internal(e.into()))?;
@@ -347,10 +354,10 @@ mod tests {
         // The mouse comes with Modesty, after the widgets that were made.
         let list = client.get(format!("{base}/api/widgets")).send().await;
         let list = read(list.unwrap().text().await.unwrap());
-        let ids: Vec<&str> = (0..3)
+        let ids: Vec<&str> = (0..4)
             .map(|i| list["widgets"][i]["id"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, [id.as_str(), "mouse", "mouse-wide"]);
+        assert_eq!(ids, [id.as_str(), "mouse", "mouse-wide", "mouse-big"]);
         let ask = json!({ "scale": 1, "now": now, "on_phone": true });
         let mouse = read(post("/api/widgets/mouse-wide/show".into(), ask).await.1);
         assert_eq!(
@@ -370,6 +377,18 @@ mod tests {
         let alone = read(post("/api/widgets/mouse/show".into(), ask).await.1);
         assert_eq!(alone["paper"], "clear");
         assert_ne!(alone["tag"], card["tag"]);
+        // The large one needs more of the wallpaper: a phone says so by itself.
+        let mut ask = json!({ "scale": 1, "now": now, "on_phone": true, "see_through": true });
+        let big = read(
+            post("/api/widgets/mouse-big/show".into(), ask.clone())
+                .await
+                .1,
+        );
+        assert_eq!(big["size"], "large");
+        assert!(big["paper"].as_str().unwrap().starts_with('#'));
+        ask["see_through_big"] = json!(true);
+        let big = read(post("/api/widgets/mouse-big/show".into(), ask).await.1);
+        assert_eq!(big["paper"], "clear");
         // The phone does not get a picture twice.
         let ask = json!({ "scale": 1, "now": now, "have": first["tag"] });
         assert_eq!(

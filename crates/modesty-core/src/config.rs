@@ -352,9 +352,9 @@ pub struct ModestyConfig {
     /// which uses `minimal` on frontier cloud models and `standard` on local/TIR models).
     #[serde(default)]
     pub harness_mode: HarnessMode,
-    /// Append a compact `[meter: ...]` resource line (elapsed wall time, round/step budget,
-    /// estimated context usage) onto the final tool output of each round/step so the model
-    /// can see real limits and pace its work without mutating the KV prefix.
+    /// Show the model a compact `[meter: ...]` line (elapsed time, round/step budget, estimated
+    /// context). In a chat it comes only in the last tool rounds before the cap; a subagent, which
+    /// also has a time limit, gets it after each step. It is never stored in the chat.
     #[serde(default = "default_true")]
     pub resource_meter_enabled: bool,
     /// Tell a chat what the other chats on this data directory are doing (`<other-work>` and the

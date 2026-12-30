@@ -24,7 +24,7 @@ use crate::memory::{load_repo_rules, offload_large_tool_output, SkillRegistry};
 use crate::parallel_tools::{self, BatchCallDescriptor, ToolBatchWave};
 use crate::runtime::turn_loop::{
     attach_viewed_picture, effective_compact_target, effective_compact_threshold,
-    fold_earlier_in_turn_images, full_window_message_budget, overflow_compact_target,
+    fold_earlier_in_turn_images, full_window_message_budget, harness_note, overflow_compact_target,
 };
 use crate::scopes::enforce_scope_path_for_def;
 use crate::store::{ChatMessage, SessionStore};
@@ -387,7 +387,7 @@ pub(crate) async fn run_subagent_worker(
         if let Some(note) = pending_repeat_note.take() {
             messages.push(ChatMessage {
                 role: "user".to_string(),
-                content: note,
+                content: harness_note(&note),
                 reasoning_content: None,
                 tool_call_id: None,
                 name: None,
@@ -401,7 +401,7 @@ pub(crate) async fn run_subagent_worker(
             // it never mutates persisted tool messages or busts KV prefix caching.
             messages.push(ChatMessage {
                 role: "user".to_string(),
-                content: meter.trim_start().to_string(),
+                content: harness_note(&meter),
                 reasoning_content: None,
                 tool_call_id: None,
                 name: None,

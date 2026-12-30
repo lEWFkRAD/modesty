@@ -1114,7 +1114,9 @@ pub(crate) fn is_deliverable_path(path: &str) -> bool {
     .iter()
     .any(|ext| lower.ends_with(ext))
 }
-/// The line the model sees after each tool round.
+/// From this many tool rounds before the cap on, the model sees the resource line.
+pub(crate) const METER_LAST_ROUNDS: usize = 3;
+/// The line the model sees after a tool round when the turn is near its cap.
 ///
 /// It gives the context size as a plain number. It used to add the compaction threshold, a
 /// percentage and, from 85%, the words "context high". The model can do nothing about a full
@@ -1137,7 +1139,7 @@ pub(crate) fn format_turn_resource_meter(
     };
     let ctx_k = (ctx_tokens as f64) / 1000.0;
     let remaining_rounds = max_rounds.saturating_sub(round_completed);
-    let warn = if remaining_rounds <= 3 {
+    let warn = if remaining_rounds <= METER_LAST_ROUNDS {
         " · wrap up soon"
     } else {
         ""

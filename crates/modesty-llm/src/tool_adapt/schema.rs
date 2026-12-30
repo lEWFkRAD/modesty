@@ -599,7 +599,7 @@ pub fn minimal_frontier_system_lead_for_tools(
     }
 
     lines.push(
-        "- Tool outputs include a compact `[meter: ...]` line with elapsed wall time, round/step budget, and estimated context occupancy so you can pace your work directly.".to_string(),
+        "- A message that starts with `[Automatic note from the program` is not from the user. Never answer it; use what it says and carry on with the user's request.".to_string(),
     );
 
     let mut delivery_clauses: Vec<String> = Vec::new();

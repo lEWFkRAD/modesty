@@ -2,13 +2,13 @@ use super::fast_paths::{
     attach_viewed_picture, extract_tool_result_images, fold_earlier_in_turn_images,
     is_trivial_greeting_or_phatic,
 };
-use super::message::{assistant_message, tool_message, user_message};
+use super::message::{assistant_message, harness_note, tool_message, user_message};
 use super::policy::{
     adaptive_reasoning_budget_cap, command_exercises_mutated_path, effective_compact_target,
     effective_compact_threshold, format_turn_resource_meter, full_window_message_budget,
     overflow_compact_target, reasoning_drop_target, shell_changed_paths,
     should_emit_tir_bypass_nudge, tir_cap_reached, tir_read_advice, TurnVerifyTracker,
-    VerifyStateUpdate,
+    VerifyStateUpdate, METER_LAST_ROUNDS,
 };
 use super::tool_waves::{
     self, execute_wave_call, PendingApprovalPaths, ToolCallEnv, ToolExecResult,
@@ -625,7 +625,8 @@ impl<'a> TurnRunner<'a> {
             // Coalesce all transient notes into a single ephemeral user message after
             // `base_len` so strict role alternation is preserved and persisted history
             // stays untouched when `truncate(base_len)` runs after the round.
-            self.msgs.push(user_message(ephemerals.join("\n\n")));
+            self.msgs
+                .push(user_message(harness_note(&ephemerals.join("\n\n"))));
         }
         retry
     }
@@ -824,7 +825,7 @@ impl<'a> TurnRunner<'a> {
                     saved / 4
                 ));
                 if let Some(digest) = self.rt.compact_orders_digest() {
-                    self.msgs.push(user_message(digest));
+                    self.msgs.push(user_message(harness_note(&digest)));
                 }
                 return Ok(RoundRecovery::Continue);
             }
@@ -861,9 +862,9 @@ impl<'a> TurnRunner<'a> {
             self.reason(format!(
                 "\n[Harness: active model `{model}` rejected inline image payload ({err}) — retrying without inline image bytes]\n"
             ));
-            self.msgs.push(user_message(format!(
+            self.msgs.push(user_message(harness_note(&format!(
                 "[Harness note: the active model `{model}` could not accept the inline image payload ({err}). The uploaded image is saved on disk at the path noted in the previous user message. Let the user know clearly that `{model}` could not view the image directly (suggest switching to a vision-capable model like `qwen4-35b-a3b` or `nous/google/gemini-4-neon`, or inspect the file metadata/path if helpful).]"
-            )));
+            ))));
             return Some(RoundErrorRetry::Continue);
         }
         if is_retryable_transient_error(e) && retry_state.transient_retries < MAX_RETRIES {
@@ -1509,6 +1510,9 @@ impl<'a> TurnRunner<'a> {
         if !report.cancelled
             && !paused
             && self.rt.config.resource_meter_enabled
+            // Only near the end, where the line asks for something. Sent after every round it
+            // made Glimmer stop: it answered the line instead of going on with the task.
+            && self.max_rounds.saturating_sub(round + 1) <= METER_LAST_ROUNDS
             && self.msgs.last().is_some_and(|m| m.role == "tool")
         {
             let est = estimate_messages_tokens(&self.msgs).saturating_add(self.tool_schema_tokens);

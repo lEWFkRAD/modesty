@@ -1709,7 +1709,7 @@ mod turn_loop_transport_tests {
         ));
     }
     #[tokio::test]
-    async fn resource_meter_is_transient_and_never_mutates_persisted_tool_messages() {
+    async fn after_a_normal_tool_round_the_tool_result_is_the_last_thing_the_model_sees() {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = test_config(&dir, "off");
         cfg.resource_meter_enabled = true;
@@ -1746,13 +1746,13 @@ mod turn_loop_transport_tests {
                 "tool message sent to model must not contain the meter: {}",
                 sent_tool.content
             );
-            assert!(
-                second
-                    .messages
-                    .iter()
-                    .any(|m| m.role == "user" && m.content.contains("[meter:")),
-                "meter should ride a transient ephemeral user message"
-            );
+            // A line with the role `user` after the result was read as a new message from the
+            // user, and the turn ended with "Noted" in the middle of a task.
+            assert_eq!(second.messages.last().unwrap().role, "tool");
+            assert!(second
+                .messages
+                .iter()
+                .all(|m| !m.content.contains("[meter:")));
             sent_tool.content.clone()
         };
 
@@ -4494,7 +4494,7 @@ max_repair_rounds = 1
     }
 
     #[tokio::test]
-    async fn multi_round_resource_meter_preserves_byte_identical_kv_prefix_and_sessions_db() {
+    async fn many_tool_rounds_only_append_to_the_prompt_and_carry_no_meter() {
         let dir = tempfile::tempdir().unwrap();
         for i in 0..4 {
             std::fs::write(
@@ -4562,39 +4562,16 @@ max_repair_rounds = 1
                 curr.len() > prev.len(),
                 "round {r}: message list must strictly grow as rounds complete"
             );
-            let pre_meter_len = prev.len() - 1;
-            let prev_prefix = serde_json::to_vec(&prev[..pre_meter_len]).unwrap();
-            let curr_prefix = serde_json::to_vec(&curr[..pre_meter_len]).unwrap();
             assert_eq!(
-                curr_prefix, prev_prefix,
-                "round {r}: pre-[meter:] prefix [..{pre_meter_len}] must be byte-identical to round {}",
-                r - 1
+                serde_json::to_vec(&curr[..prev.len()]).unwrap(),
+                serde_json::to_vec(prev).unwrap(),
+                "round {r}: everything sent before must stay as it was"
             );
-
-            // In rounds r >= 1, only the trailing ephemeral user message carries `[meter: ...]`.
-            let last_msg = curr.last().expect("trailing ephemeral user message");
-            assert_eq!(last_msg.role, "user");
+            assert_eq!(curr.last().unwrap().role, "tool", "round {r}");
             assert!(
-                last_msg.content.contains("[meter: round "),
-                "round {r}: trailing ephemeral user message must carry [meter: round ...], got: {}",
-                last_msg.content
+                curr.iter().all(|m| !m.content.contains("[meter:")),
+                "round {r}: no meter this far from the cap"
             );
-            for (idx, m) in curr[..curr.len() - 1].iter().enumerate() {
-                assert!(
-                    !m.content.contains("[meter: round "),
-                    "round {r}: non-trailing msg[{idx}] (role={}) must not contain live meter, content={:?}",
-                    m.role,
-                    m.content
-                );
-                if idx >= 1 {
-                    assert!(
-                        !m.content.contains("[meter:"),
-                        "round {r}: non-trailing msg[{idx}] (role={}) must not contain [meter:], content={:?}",
-                        m.role,
-                        m.content
-                    );
-                }
-            }
         }
 
         let persisted = rt.sessions.get_messages(&sid).await.unwrap();
@@ -4607,6 +4584,57 @@ max_repair_rounds = 1
             4,
             "all 4 tool results must be persisted cleanly without meters"
         );
+    }
+
+    #[tokio::test]
+    async fn notes_near_the_round_cap_say_that_the_user_did_not_write_them() {
+        use crate::runtime::turn_loop::{message::HARNESS_NOTE_LEAD, policy::METER_LAST_ROUNDS};
+        const CAP: usize = 10;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(&dir, "off");
+        cfg.harness_mode = HarnessMode::Minimal;
+        cfg.resource_meter_enabled = true;
+        cfg.max_tool_rounds = CAP;
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let mut responses = Vec::new();
+        for i in 0..CAP - 1 {
+            std::fs::write(dir.path().join(format!("n_{i}.txt")), format!("line {i}\n")).unwrap();
+            let mut c = text_completion("", "");
+            c.tool_calls.push(ToolCall {
+                id: format!("call_cap_{i}"),
+                name: "read_file".into(),
+                arguments: json!({"path": format!("n_{i}.txt")}).to_string(),
+                extra_content: None,
+            });
+            responses.push(ScriptedResponse::ok(c));
+        }
+        responses.push(ScriptedResponse::ok(text_completion("All read.", "")));
+        let transport = Arc::new(InMemoryTransport::new(responses));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+        let sid = rt.create_session().await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid, "Read n_0..n_8 in sequence.", tx)
+            .await
+            .unwrap();
+
+        let calls = transport.recorded.lock().unwrap();
+        assert_eq!(calls.len(), CAP);
+        for (done, call) in calls.iter().enumerate() {
+            let last = call.messages.last().unwrap();
+            let near_cap = done >= CAP - METER_LAST_ROUNDS;
+            assert_eq!(
+                last.content
+                    .contains(&format!("[meter: round {done}/{CAP}")),
+                near_cap,
+                "after {done} rounds: {}",
+                last.content
+            );
+            if near_cap {
+                assert!(last.content.starts_with(HARNESS_NOTE_LEAD));
+            } else if done > 0 {
+                assert_eq!(last.role, "tool", "after {done} rounds");
+            }
+        }
     }
 }
 #[cfg(test)]

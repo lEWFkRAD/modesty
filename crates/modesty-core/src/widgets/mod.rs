@@ -12,6 +12,7 @@ mod art;
 mod draw;
 mod icons;
 pub(crate) mod mouse;
+mod photo;
 mod text;
 
 pub use draw::{draw, Drawn, Look, Spot};
@@ -265,6 +266,8 @@ pub struct Widget {
     pub(crate) words: Option<Words>,
     pub(crate) body: Vec<Part>,
     pub(crate) art: Option<String>,
+    /// Only for widgets that come with Modesty: in place of a drawn picture.
+    pub(crate) photo: Option<photo::Photo>,
     json: String,
 }
 
@@ -402,6 +405,7 @@ pub fn read(text: &str) -> Result<Widget, &'static str> {
         },
         body,
         art,
+        photo: None,
         json: json.to_string(),
     };
     if widget.name.is_empty() {

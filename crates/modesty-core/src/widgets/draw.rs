@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use super::text::{escaped, face, measure, wrap, Face};
 use super::{
-    art, icons, number, text, Align, Part, Resets, Rgb, Tap, TextSize, Tone, Widget, Words,
+    art, icons, number, photo, text, Align, Part, Resets, Rgb, Tap, TextSize, Tone, Widget, Words,
 };
 
 /// Space between the edge and the parts.
@@ -139,10 +139,11 @@ pub fn draw(widget: &Widget, look: &Look<'_>) -> Option<Drawn> {
         ),
         &mut pixmap,
     )?;
-    let pictured = widget
-        .art
-        .as_deref()
-        .is_some_and(|svg| art::draw(svg, &mut pixmap));
+    let pictured = match (&widget.photo, &widget.art) {
+        (Some(photo), _) => photo::draw(photo, widget.size.points(), &mut pixmap),
+        (None, Some(svg)) => art::draw(svg, &mut pixmap),
+        (None, None) => false,
+    };
 
     let words = widget.words.filter(|_| pictured);
     // The paper that the words stand on.

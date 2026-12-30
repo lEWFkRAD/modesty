@@ -9,7 +9,7 @@ import vm from 'node:vm';
 
 const DESKTOP = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => readFileSync(join(DESKTOP, p), 'utf8');
-const { modeOf, endOf, rateOf, MODE } = createRequire(import.meta.url)('../renderer/modules/paper-mouse.js');
+const { modeOf, endOf, rateOf, timesOf, MODE } = createRequire(import.meta.url)('../renderer/modules/paper-mouse.js');
 
 const source = read('renderer/assets/mouse/mouse-core.js');
 const page = { window: {} };
@@ -53,12 +53,20 @@ test('he costs nothing when nobody sees him and little when he rests', () => {
   assert.ok(rateOf({ still: true, moving: false, focused: true }) <= 2);
 });
 
+test('a slow computer draws less of him, and less often', () => {
+  assert.ok(timesOf(200, false) > timesOf(1200, false), 'small he is drawn larger and scaled down');
+  assert.equal(timesOf(200, true), 1);
+  assert.ok(rateOf({ moving: true, focused: true, plain: true }) < 60);
+  assert.ok(rateOf({ moving: false, focused: true, plain: true }) < rateOf({ moving: false, focused: true }));
+  assert.equal(rateOf({ hidden: true, moving: true, plain: true }), 0);
+});
+
 test('his core is plain JavaScript and every trick draws', () => {
   assert.doesNotMatch(source, /WebAssembly\.(instantiate|compile|Module)|\beval\(|new Function/);
   assert.doesNotMatch(source, /\/home\/|\/Users\//, 'no path of the computer it was made on');
   const names = words(6);
   assert.equal(names.length, 25);
-  assert.equal(words(5).length, 4);
+  assert.equal(words(5).length, 7);
   let t = 0;
   for (let i = 13; i < names.length; i++) {
     core.trick(i, t);

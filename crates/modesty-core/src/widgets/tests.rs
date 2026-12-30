@@ -350,6 +350,39 @@ fn draw_a_folder() {
     }
 }
 
+/// A phone gives a widget more or less room than usual: he gets smaller and is never cut off.
+#[test]
+fn the_mouse_fits_every_phone() {
+    let clock = moment("2026-12-29T14:20").unwrap();
+    for (size, width, height) in [
+        (Size::Small, 141.0, 141.0),
+        (Size::Small, 130.0, 210.0),
+        (Size::Medium, 292.0, 141.0),
+        (Size::Medium, 280.0, 200.0),
+        (Size::Medium, 420.0, 150.0),
+    ] {
+        let (widget, _) = mouse::at(size, &Default::default(), clock).unwrap();
+        let none = BTreeSet::new();
+        let look = Look {
+            width,
+            height,
+            scale: 2.0,
+            now: clock,
+            ..shown(&widget.start, &none)
+        };
+        let drawn = draw(&widget, &look).unwrap();
+        let mut reader = png::Decoder::new(drawn.png.as_slice()).read_info().unwrap();
+        let mut dots = vec![0; reader.output_buffer_size()];
+        reader.next_frame(&mut dots).unwrap();
+        let wide = drawn.width as usize;
+        let bright = |x: usize, y: usize| dots[(y * wide + x) * 3] > 120;
+        let high = drawn.height as usize;
+        let him = (0..high).any(|y| (wide / 2..wide).any(|x| bright(x, y)));
+        let edge = (0..high).any(|y| bright(wide - 4, y)) || (0..wide).any(|x| bright(x, 4));
+        assert!(him && !edge, "{width} x {height}");
+    }
+}
+
 /// Every state of the ready-made mouse. With `MOUSE_PICTURES` set to a folder the pictures land there.
 #[test]
 fn the_mouse_does_what_modesty_does() {

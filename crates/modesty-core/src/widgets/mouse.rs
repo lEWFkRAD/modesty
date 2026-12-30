@@ -1,11 +1,11 @@
 //! The paper mouse as a ready-made widget: what he does is what Modesty does.
 //!
-//! His poses in `mouse/` are drawn from the same model as the mouse in the desktop app.
+//! His poses in `mouse/` are pictures of the mouse in the desktop app.
 
 use chrono::{NaiveDateTime, Timelike};
 use serde_json::json;
 
-use super::{read, Size, Widget};
+use super::{photo::Photo, read, Size, Widget};
 use crate::runtime::glance::Glance;
 
 /// The ids he has in the list of widgets, with his names there.
@@ -31,18 +31,18 @@ pub(crate) fn at(
     let ask = now.waiting.first();
     let work = now.working.first();
     let many;
-    let (pose, title, what) = if let Some(ask) = ask {
+    let (png, title, what): (&[u8], _, _) = if let Some(ask) = ask {
         (
-            include_str!("mouse/ask.svg"),
+            include_bytes!("mouse/ask.png"),
             "Needs you",
             Some(ask.what.as_str()),
         )
     } else if now.helpers > 0 {
-        let pose = match now.helpers {
-            1 => include_str!("mouse/help1.svg"),
-            2 => include_str!("mouse/help2.svg"),
-            3 => include_str!("mouse/help3.svg"),
-            _ => include_str!("mouse/help4.svg"),
+        let pose: &[u8] = match now.helpers {
+            1 => include_bytes!("mouse/help1.png"),
+            2 => include_bytes!("mouse/help2.png"),
+            3 => include_bytes!("mouse/help3.png"),
+            _ => include_bytes!("mouse/help4.png"),
         };
         many = match now.helpers {
             1 => "1 helper".to_string(),
@@ -51,14 +51,14 @@ pub(crate) fn at(
         (pose, many.as_str(), work.map(|w| w.what.as_str()))
     } else if let Some(work) = work {
         (
-            include_str!("mouse/work.svg"),
+            include_bytes!("mouse/work.png"),
             "At work",
             Some(work.what.as_str()),
         )
     } else if (6..23).contains(&clock.hour()) {
-        (include_str!("mouse/rest.svg"), "All quiet", None)
+        (include_bytes!("mouse/rest.png"), "All quiet", None)
     } else {
-        (include_str!("mouse/sleep.svg"), "All quiet", None)
+        (include_bytes!("mouse/sleep.png"), "All quiet", None)
     };
     let what = what.filter(|w| !w.trim().is_empty());
     let busy = ask.is_some() || now.helpers > 0 || work.is_some();
@@ -66,19 +66,11 @@ pub(crate) fn at(
     let (w, h) = size.points();
     let wide = size != Size::Small;
     // Where he stands: the right half, or above the words.
-    let (x, y, box_w, box_h) = match (wide, what.is_some()) {
+    let (x, y, w, h) = match (wide, what.is_some()) {
         (true, _) => (w / 2.0, 14.0, w / 2.0 - 12.0, h - 26.0),
         (false, true) => (12.0, 9.0, w - 24.0, 91.0),
         (false, false) => (12.0, 11.0, w - 24.0, 117.0),
     };
-    let pose = pose.trim_end().replacen(
-        "<svg ",
-        &format!(r#"<svg x="{x}" y="{y}" width="{box_w}" height="{box_h}" preserveAspectRatio="xMidYMax meet" "#),
-        1,
-    );
-    let art =
-        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">{pose}</svg>"#);
-
     let tone = if ask.is_some() { "accent" } else { "ink" };
     let heading = json!({ "part": "text", "text": title, "bold": true, "tone": tone, "lines": 1,
         "size": if wide { "title" } else { "body" } });
@@ -104,7 +96,7 @@ pub(crate) fn at(
         "body": body,
     });
     let mut widget = read(&widget.to_string()).ok()?;
-    widget.art = Some(art);
+    widget.photo = Some(Photo { png, x, y, w, h });
     let chat = ask
         .map(|a| a.session_id.clone())
         .or_else(|| work.map(|w| w.session_id.clone()));

@@ -109,6 +109,9 @@ pub(crate) struct ShowReq {
     /// The widget stands on the home screen, not only in the chat.
     #[serde(default)]
     on_phone: bool,
+    /// The phone can show what is behind the widget.
+    #[serde(default)]
+    see_through: bool,
     /// The `tag` of the picture that the phone already has.
     have: Option<String>,
 }
@@ -139,7 +142,14 @@ async fn shown(rt: &Arc<ModestyRuntime>, id: &str, req: ShowReq) -> Result<Value
     let looking = kept && rt.look_up_new_widget(&found).await;
     let (usual_w, usual_h) = found.widget.size.points();
     let size = (req.width.unwrap_or(usual_w), req.height.unwrap_or(usual_h));
-    let drawn = drawn(&found, size, req.scale.unwrap_or(2.0), now, req.own_clocks).await?;
+    let drawn = drawn(
+        &found,
+        size,
+        req.scale.unwrap_or(2.0),
+        now,
+        (req.own_clocks, req.see_through),
+    )
+    .await?;
     let spots = serde_json::to_value(&drawn.spots).map_err(|e| internal(e.into()))?;
     let mut hash = Sha256::new();
     hash.update(&drawn.png);
@@ -178,7 +188,7 @@ pub(crate) async fn picture(
     }
     let size = found.widget.size.points();
     let now = Local::now().naive_local();
-    Ok(drawn(&found, size, 3.0, now, false).await?.png)
+    Ok(drawn(&found, size, 3.0, now, (false, false)).await?.png)
 }
 
 /// Draws on a thread of its own, two at a time.
@@ -187,7 +197,7 @@ pub(crate) async fn drawn(
     (width, height): (f32, f32),
     scale: f32,
     now: NaiveDateTime,
-    own_clocks: bool,
+    (own_clocks, see_through): (bool, bool),
 ) -> Result<Drawn, ApiError> {
     static ROOM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let _room = ROOM.acquire().await.map_err(|e| internal(e.into()))?;
@@ -204,6 +214,7 @@ pub(crate) async fn drawn(
                 missing: &missing,
                 now,
                 own_clocks,
+                see_through,
             },
         )
     })
@@ -351,6 +362,14 @@ mod tests {
             (&Value::Null, &json!(false))
         );
         assert!(mouse["picture"].is_string());
+        // Only a phone that can show what is behind him gets him without his paper.
+        let mut ask = json!({ "scale": 1, "now": now, "on_phone": true });
+        let card = read(post("/api/widgets/mouse/show".into(), ask.clone()).await.1);
+        assert!(card["paper"].as_str().unwrap().starts_with('#'));
+        ask["see_through"] = json!(true);
+        let alone = read(post("/api/widgets/mouse/show".into(), ask).await.1);
+        assert_eq!(alone["paper"], "clear");
+        assert_ne!(alone["tag"], card["tag"]);
         // The phone does not get a picture twice.
         let ask = json!({ "scale": 1, "now": now, "have": first["tag"] });
         assert_eq!(

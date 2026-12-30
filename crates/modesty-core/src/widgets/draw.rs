@@ -10,7 +10,8 @@ use serde_json::{Map, Value};
 
 use super::text::{escaped, face, measure, wrap, Face};
 use super::{
-    art, icons, number, photo, text, Align, Part, Resets, Rgb, Tap, TextSize, Tone, Widget, Words,
+    art, icons, number, photo, text, Align, Part, Resets, Rgb, Size, Tap, TextSize, Tone, Widget,
+    Words,
 };
 
 /// Space between the edge and the parts.
@@ -41,6 +42,8 @@ pub struct Look<'a> {
     pub now: NaiveDateTime,
     /// The phone draws running clocks itself: leave their place free.
     pub own_clocks: bool,
+    /// The phone can show what is behind a widget: one that is only a picture comes without paper.
+    pub see_through: bool,
 }
 
 /// A place in the picture that the phone puts something on. Points from the top left.
@@ -79,7 +82,7 @@ pub struct Drawn {
     pub spots: Vec<Spot>,
     /// What stands on the widget, for people who have their phone read aloud.
     pub words: String,
-    /// The color at its edge, for a phone that shows it in another shape.
+    /// The color at its edge, for a phone that shows it in another shape. `clear` when it has none.
     pub paper: String,
     /// True when it looks different tomorrow without anything being looked up.
     pub changes_daily: bool,
@@ -121,6 +124,21 @@ pub fn draw(widget: &Widget, look: &Look<'_>) -> Option<Drawn> {
     let scale = look.scale.clamp(1.0, 4.0).min(MAX_PIXELS / w.max(h));
     let (px_w, px_h) = ((w * scale).round() as u32, (h * scale).round() as u32);
     let mut pixmap = tiny_skia::Pixmap::new(px_w, px_h)?;
+    if let Some(photo) = widget
+        .photo
+        .as_ref()
+        .filter(|_| look.see_through && widget.size == Size::Small)
+    {
+        return photo::alone(photo, widget.size.points(), &mut pixmap).then_some(Drawn {
+            png: see_through_png_of(&pixmap)?,
+            width: px_w,
+            height: px_h,
+            spots: Vec::new(),
+            words: words_of(widget, look),
+            paper: "clear".into(),
+            changes_daily: false,
+        });
+    }
     let paint = |svg: &str, onto: &mut tiny_skia::Pixmap| -> Option<()> {
         let tree = text::tree(svg)?;
         let by = tiny_skia::Transform::from_scale(px_w as f32 / w, px_h as f32 / h);
@@ -225,13 +243,17 @@ pub fn draw(widget: &Widget, look: &Look<'_>) -> Option<Drawn> {
         width: px_w,
         height: px_h,
         spots,
-        words: match spoken(&widget.body, look) {
-            words if words.is_empty() => widget.name.clone(),
-            words => words,
-        },
+        words: words_of(widget, look),
         paper: bottom.hex(),
         changes_daily: widget.resets != Resets::Never || counts_days(&widget.body),
     })
+}
+
+fn words_of(widget: &Widget, look: &Look<'_>) -> String {
+    match spoken(&widget.body, look) {
+        words if words.is_empty() => widget.name.clone(),
+        words => words,
+    }
 }
 
 impl Spot {
@@ -293,13 +315,27 @@ fn png_of(pixmap: &tiny_skia::Pixmap) -> Option<Vec<u8>> {
         .iter()
         .flat_map(|[r, g, b, _]| [*r, *g, *b])
         .collect();
+    encoded(pixmap, png::ColorType::Rgb, &rgb)
+}
+
+fn see_through_png_of(pixmap: &tiny_skia::Pixmap) -> Option<Vec<u8>> {
+    let rgba: Vec<u8> = pixmap
+        .pixels()
+        .iter()
+        .map(|dot| dot.demultiply())
+        .flat_map(|dot| [dot.red(), dot.green(), dot.blue(), dot.alpha()])
+        .collect();
+    encoded(pixmap, png::ColorType::Rgba, &rgba)
+}
+
+fn encoded(pixmap: &tiny_skia::Pixmap, color: png::ColorType, dots: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, pixmap.width(), pixmap.height());
-    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_color(color);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_adaptive_filter(png::AdaptiveFilterType::Adaptive);
     let mut writer = encoder.write_header().ok()?;
-    writer.write_image_data(&rgb).ok()?;
+    writer.write_image_data(dots).ok()?;
     writer.finish().ok()?;
     Some(out)
 }

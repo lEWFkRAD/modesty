@@ -22,6 +22,45 @@ pub(super) fn draw(photo: &Photo, usual: (f32, f32), onto: &mut Pixmap) -> bool 
     paint(photo, usual, onto).is_some()
 }
 
+/// The picture by itself, as large as the widget lets it be. Its shadow and glow are gone before the
+/// edge: with nothing behind him, a cut would show where the widget ends.
+pub(super) fn alone(photo: &Photo, usual: (f32, f32), onto: &mut Pixmap) -> bool {
+    let (w, h) = usual;
+    let whole = Photo {
+        x: w * 0.07,
+        y: h * 0.05,
+        w: w * 0.86,
+        h: h * 0.90,
+        ..*photo
+    };
+    if paint(&whole, usual, onto).is_none() {
+        return false;
+    }
+    let (wide, high) = (onto.width() as f32, onto.height() as f32);
+    let ease = |v: f32| {
+        let v = v.clamp(0.0, 1.0);
+        v * v * (3.0 - 2.0 * v)
+    };
+    let width = onto.width();
+    for (dot, n) in onto
+        .data_mut()
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(0u32..)
+    {
+        let (x, y) = ((n % width) as f32, (n / width) as f32);
+        let side = ease(x.min(wide - 1.0 - x) / (wide * 0.13));
+        let end = ease(y / (high * 0.06)) * ease((high - 1.0 - y) / (high * 0.055));
+        let solid = ((f32::from(dot[3]) - 215.0) / 35.0).clamp(0.0, 1.0);
+        let keep = solid + (1.0 - solid) * side * end;
+        for part in dot {
+            *part = (f32::from(*part) * keep).round() as u8;
+        }
+    }
+    true
+}
+
 fn paint(photo: &Photo, usual: (f32, f32), onto: &mut Pixmap) -> Option<()> {
     let mut decoder = png::Decoder::new(photo.png);
     decoder.set_transformations(png::Transformations::normalize_to_color8());

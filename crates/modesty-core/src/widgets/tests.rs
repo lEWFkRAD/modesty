@@ -38,6 +38,7 @@ fn shown<'a>(values: &'a Map<String, Value>, missing: &'a BTreeSet<String>) -> L
         missing,
         now: moment("2026-12-28T20:15").unwrap(),
         own_clocks: false,
+        see_through: false,
     }
 }
 
@@ -335,6 +336,7 @@ fn draw_a_folder() {
                 missing: &BTreeSet::new(),
                 now: moment("2026-12-28T20:15").unwrap(),
                 own_clocks: false,
+                see_through: false,
             },
         )
         .unwrap();
@@ -381,6 +383,69 @@ fn the_mouse_fits_every_phone() {
         let edge = (0..high).any(|y| bright(wide - 4, y)) || (0..wide).any(|x| bright(x, 4));
         assert!(him && !edge, "{width} x {height}");
     }
+}
+
+/// Without paper only he is left: whole, with nothing at the edge that shows where the widget ends.
+#[test]
+fn the_mouse_stands_on_the_wallpaper() {
+    let clock = moment("2026-12-30T14:20").unwrap();
+    let helpers = |helpers| crate::runtime::glance::Glance {
+        helpers,
+        ..Default::default()
+    };
+    for (n, width, height) in [
+        (0, 170.0, 170.0),
+        (0, 141.0, 141.0),
+        (4, 170.0, 170.0),
+        (0, 170.0, 220.0),
+    ] {
+        let (widget, _) = mouse::at(Size::Small, &helpers(n), clock).unwrap();
+        let none = BTreeSet::new();
+        let look = Look {
+            width,
+            height,
+            scale: 3.0,
+            now: clock,
+            see_through: true,
+            ..shown(&widget.start, &none)
+        };
+        let drawn = draw(&widget, &look).unwrap();
+        assert_eq!(drawn.paper, "clear");
+        assert!(!drawn.words.is_empty() && drawn.spots.is_empty());
+        let mut reader = png::Decoder::new(drawn.png.as_slice()).read_info().unwrap();
+        let mut dots = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut dots).unwrap();
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        let (wide, high) = (info.width as usize, info.height as usize);
+        let at = |x: usize, y: usize| dots[(y * wide + x) * 4 + 3];
+        let edge = (0..wide)
+            .flat_map(|x| [(x, 0), (x, high - 1)])
+            .chain((0..high).flat_map(|y| [(0, y), (wide - 1, y)]));
+        assert!(
+            edge.into_iter().all(|(x, y)| at(x, y) == 0),
+            "{width} x {height}: something is cut off"
+        );
+        let solid = (0..high)
+            .flat_map(|y| (0..wide).map(move |x| (x, y)))
+            .filter(|&(x, y)| at(x, y) > 240)
+            .count();
+        assert!(
+            solid * 100 > wide * high * 12,
+            "{width} x {height}: he is too small"
+        );
+        if let Ok(to) = std::env::var("MOUSE_PICTURES") {
+            std::fs::write(format!("{to}/alone-{n}-{width}x{height}.png"), &drawn.png).unwrap();
+        }
+    }
+    // Words need their paper: the wide one keeps it.
+    let (widget, _) = mouse::at(Size::Medium, &helpers(0), clock).unwrap();
+    let none = BTreeSet::new();
+    let look = Look {
+        width: 364.0,
+        see_through: true,
+        ..shown(&widget.start, &none)
+    };
+    assert_ne!(draw(&widget, &look).unwrap().paper, "clear");
 }
 
 /// Every state of the ready-made mouse. With `MOUSE_PICTURES` set to a folder the pictures land there.

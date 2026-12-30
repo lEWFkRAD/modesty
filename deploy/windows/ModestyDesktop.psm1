@@ -299,6 +299,34 @@ function New-ModestyShortcuts {
     return $results
 }
 
+function Set-ModestyStartTheme {
+    <#
+    .SYNOPSIS
+        Note that this desk is new to the desktop app, so it starts with the look for new
+        installs (Sage). A desk that had the app before is left alone and keeps its look.
+        modesty-desktop can not tell by itself here: the server has filled the data
+        folder by the time the app first starts.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$InstallRoot,
+        [string]$LegacyDir = (Join-Path $env:USERPROFILE '.modesty')
+    )
+
+    $prefs = Join-Path $InstallRoot 'desktop-prefs.json'
+    $signs = @(
+        $LegacyDir, $prefs,
+        (Join-Path $InstallRoot 'desktop-install.json'),
+        (Join-Path $InstallRoot 'desktop'),
+        (Join-Path $InstallRoot 'desktop-bin')
+    )
+    foreach ($sign in $signs) {
+        if (Test-Path -LiteralPath $sign) { return $false }
+    }
+    [IO.File]::WriteAllText($prefs, '{ "startTheme": "sage" }', (New-Object System.Text.UTF8Encoding($false)))
+    return $true
+}
+
 function Install-ModestyDesktop {
     <#
     .SYNOPSIS
@@ -343,6 +371,7 @@ function Install-ModestyDesktop {
     }
 
     New-Item -ItemType Directory -Force -Path $InstallRoot | Out-Null
+    [void](Set-ModestyStartTheme -InstallRoot $InstallRoot)
     $assetsDir = Join-Path $InstallRoot 'desktop'
     $binRoot = Join-Path $InstallRoot 'desktop-bin'
     $slotName = $actualBinHash.Substring(0, 12)
@@ -474,4 +503,5 @@ Export-ModuleMember -Function `
     Get-ModestyTreeHash, `
     Publish-ModestyDesktop, `
     New-ModestyShortcuts, `
+    Set-ModestyStartTheme, `
     Install-ModestyDesktop

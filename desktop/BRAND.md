@@ -15,10 +15,16 @@ built on `tao` and `wry`); it runs without a separate browser runtime.
 | Coral Orange C-04 | primary accent | `#FF6556` |
 | LED Teal T-05 | secondary accent | `#3FBDB6` |
 
-Implemented as the **Rack** theme in `renderer/styles.css` (the default for
-fresh installs; existing users keep their saved theme) plus `--brand-*`
-tokens in `:root`. The desktop ships 6 curated themes: `rack`, `nocturne`,
-`nocturne-paper`, `instrument`, `daylight`, and `oled`.
+Implemented as the **Rack** theme in `renderer/styles/tokens.css` plus
+`--brand-*` tokens in `:root`. The desktop ships 9 curated themes: `rack`,
+`nocturne`, `nocturne-paper`, `instrument`, `daylight`, `rose`, `sage`,
+`classic-light`, and `oled`.
+
+New installs start with **Sage** (soft green, Lora headings, Karla text). An
+install that was there before keeps the look it had: the theme the person
+picked, or Rack if they never picked one. `settle_start_theme` in
+`crates/modesty-desktop/src/main.rs` decides this, and `install.sh` and
+`deploy/windows/ModestyDesktop.psm1` note a new install for it.
 
 ## Icons
 

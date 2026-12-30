@@ -45,6 +45,18 @@ VERSION="${MODESTY_VERSION:-}"
 INSTALL_DIR="${MODESTY_INSTALL_DIR:-${HOME}/.local/bin}"
 ASSETS_DIR="${MODESTY_ASSETS_DIR:-${HOME}/.modesty/desktop}"
 
+# A new install of the desktop app starts with the Sage look. The app can not tell by
+# itself when setup or the terminal app has run first, so note it here. A data folder
+# that is already there means Modesty was in use: it keeps its look and is left alone.
+note_new_install() {
+  local data_dir="${MODESTY_DATA_DIR:-${HOME}/.modesty}"
+  if [[ -e "${data_dir}" ]]; then
+    return 0
+  fi
+  mkdir -p "${data_dir}"
+  printf '%s\n' '{ "startTheme": "sage" }' > "${data_dir}/desktop-prefs.json"
+}
+
 install_binary() {
   local tmp="$1"
   local dest="$2"
@@ -87,6 +99,7 @@ build_from_source() {
     # (desktop/renderer, desktop/widget, icons), so modesty-desktop finds them.
     echo "  UI assets -> ${ASSETS_DIR}"
     rm -rf "${ASSETS_DIR}"
+    note_new_install
     mkdir -p "${ASSETS_DIR}"
     cp -a "${src_dir}/desktop/renderer" "${src_dir}/desktop/widget" "${ASSETS_DIR}/"
     for icon in icon.png icon-light.png; do
@@ -239,6 +252,7 @@ echo "  CLI/TUI  -> ${INSTALL_DIR}/modesty"
 
 if [[ "${SKIP_DESKTOP}" != "1" ]]; then
   if TMP_DESKTOP="$(fetch_asset "${DESKTOP_BINARY}")"; then
+    note_new_install
     install_binary "${TMP_DESKTOP}" "${INSTALL_DIR}/modesty-desktop"
     echo "  GUI      -> ${INSTALL_DIR}/modesty-desktop"
   else

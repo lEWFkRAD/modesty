@@ -188,6 +188,13 @@ test('UX audit invariants: utils.js, ModalManager, drop-veil guard, curated them
   assert.deepEqual(dots, expectedThemes, 'Sidebar theme dots should expose the curated themes (m01-pill is an alias of nocturne)');
   assert.deepEqual(cards, expectedThemes, 'Settings theme cards should expose the curated themes (m01-pill is an alias of nocturne)');
   assert.match(html, /<script src="modules\/m01-pill-theme\.js"><\/script>/, 'index.html must load m01-pill-theme.js');
+  // A new install starts with a look the page knows, every installer notes the same one, and a picked theme wins.
+  const startLook = read('../crates/modesty-desktop/src/main.rs').match(/NEW_INSTALL_THEME: &str = "([^"]+)"/)[1];
+  assert.ok(expectedThemes.includes(startLook), `${startLook} must be one of the themes`);
+  for (const installer of ['../install.sh', '../deploy/windows/ModestyDesktop.psm1']) {
+    assert.equal(read(installer).match(/"startTheme": "([^"]+)"/)[1], startLook, `${installer} must note the same look`);
+  }
+  assert.match(app, /localStorage\.getItem\('modesty_theme'\) \|\| desktopCfg\?\.startTheme \|\| 'rack'/);
 
   assert.doesNotMatch(css, /font-weight:\s*(550|620|650)\b/, 'Must not use phantom font-weights');
   assert.doesNotMatch(css, /font-family:\s*ui-monospace, SFMono-Regular, Menlo, monospace;/, 'Monospace rules must use var(--font-mono)');

@@ -154,6 +154,8 @@ body.chats-open:is([data-active-view="chat"], [data-active-view="people"], :not(
 .side-row.is-running .side-line { color: var(--accent); }
 .side-when { flex: none; font-size: 11.5px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
 .side-row.is-active .side-when { color: var(--text-muted); }
+/* The grey of these two looks is too faint on the shade of the open chat. */
+:is([data-theme="sage"], [data-theme="rose"]) .side-row.is-active :is(.side-line, .side-when) { color: color-mix(in srgb, var(--text) 30%, var(--text-muted)); }
 /* A face stands in the line of the name, so every name and every line begins at the same edge. */
 .side-face { flex: none; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; background: var(--bg-hover); color: var(--text); font-size: 10.5px; font-weight: 600; line-height: 1; }
 .side-face.is-team, .side-face.is-project { border-radius: 5px; }

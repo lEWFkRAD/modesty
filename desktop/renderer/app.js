@@ -3861,8 +3861,9 @@ async function init() {
   syncEffortPillUi();
   syncEmptyChatLayout();
 
-  // Theme selection (dots + settings cards — Fireside default, GlassOS & all themes supported)
-  const savedTheme = localStorage.getItem('modesty_theme') || 'rack';
+  // Theme selection (dots + settings cards). Until someone picks one, the shell says which look
+  // this install starts with: sage on a new one, rack on one that was there before.
+  const savedTheme = localStorage.getItem('modesty_theme') || desktopCfg?.startTheme || 'rack';
   applyTheme(savedTheme);
   window.ThemeStudio?.reapplyActive?.();
   $$('[data-pick-theme]').forEach((el) => {

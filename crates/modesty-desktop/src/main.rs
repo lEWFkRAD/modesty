@@ -68,6 +68,7 @@ struct AppConfig {
     bind_addr: String,
     client_origin: String,
     glass_window: bool,
+    start_theme: String,
     backend_child: Arc<Mutex<Option<Child>>>,
 }
 
@@ -246,6 +247,43 @@ fn patch_json_map(path: &Path, patch: &serde_json::Map<String, Value>) -> Value 
     }
     write_json_map(path, &cur);
     Value::Object(cur)
+}
+
+/// The look of a new install until the person picks another one.
+const NEW_INSTALL_THEME: &str = "sage";
+/// The look everyone had before new installs got their own.
+const EARLIER_THEME: &str = "rack";
+
+/// The look to show while no theme has been picked. Only an install whose data folder was
+/// never used gets the new one, and that answer is saved, because the folder fills up
+/// within seconds. A folder in use keeps the earlier look, and nothing is written to it.
+/// `older_dir` is where an earlier version kept its data, if that was somewhere else.
+fn settle_start_theme(dir: &Path, older_dir: Option<&Path>) -> String {
+    let prefs_path = dir.join("desktop-prefs.json");
+    if let Some(theme) = read_json_map(&prefs_path)
+        .get("startTheme")
+        .and_then(|v| v.as_str())
+    {
+        return theme.to_string();
+    }
+    let unused = match fs::read_dir(dir) {
+        // install.sh puts the app's own pages in `desktop` before the first start.
+        Ok(mut entries) => entries.all(|e| e.is_ok_and(|e| e.file_name() == "desktop")),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    if !unused || older_dir.is_some_and(Path::exists) {
+        return EARLIER_THEME.to_string();
+    }
+    let mut choice = serde_json::Map::new();
+    choice.insert("startTheme".into(), NEW_INSTALL_THEME.into());
+    patch_json_map(&prefs_path, &choice);
+    NEW_INSTALL_THEME.to_string()
+}
+
+/// On Windows the data folder used to be `.modesty` in the home folder.
+fn older_data_dir() -> Option<PathBuf> {
+    let chosen = std::env::var("MODESTY_DATA_DIR").is_ok_and(|v| !v.trim().is_empty());
+    (cfg!(windows) && !chosen).then(|| home_dir().join(".modesty"))
 }
 
 fn load_widget_prefs() -> Value {
@@ -1569,6 +1607,7 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
                     "glassWindow": cfg.glass_window,
                     "glassWindowSaved": glass_saved,
                     "uiScale": ui_scale,
+                    "startTheme": cfg.start_theme,
                     "appVersion": APP_VERSION,
                     "frameless": !cfg.widget_mode && std::env::var("MODESTY_NATIVE_TITLEBAR").as_deref() != Ok("1"),
                     "desktopPlatform": desktop_plat,
@@ -2086,6 +2125,8 @@ fn main() -> wry::Result<()> {
     }
 
     let desktop_dir = resolve_desktop_dir();
+    // Before the server starts: it fills the folder this looks at.
+    let start_theme = settle_start_theme(&modesty_dir(), older_data_dir().as_deref());
     let saved = read_json_map(&desktop_prefs_path());
 
     let bind_env = std::env::var("MODESTY_BIND").unwrap_or_else(|_| "127.0.0.1:8790".into());
@@ -2150,6 +2191,7 @@ fn main() -> wry::Result<()> {
         bind_addr,
         client_origin: hostname_str(),
         glass_window,
+        start_theme,
         backend_child: backend_child.clone(),
     };
 
@@ -2811,6 +2853,50 @@ mod tests {
         assert!(!is_loopback_url("http://10.0.0.5:8790"));
         assert!(!is_loopback_url("https://example.com"));
         assert!(!is_loopback_url("not a url"));
+    }
+
+    #[test]
+    fn only_a_new_install_starts_with_the_new_look() {
+        let root = temp_dir("start-theme");
+
+        // Nothing there yet: the new look, and it stays once the folder has filled up.
+        let new = root.join("new");
+        assert_eq!(settle_start_theme(&new, None), NEW_INSTALL_THEME);
+        fs::write(new.join("sessions.db"), "x").unwrap();
+        assert_eq!(settle_start_theme(&new, None), NEW_INSTALL_THEME);
+
+        // install.sh has put the app's own pages there, and nothing else.
+        let script = root.join("script");
+        fs::create_dir_all(script.join("desktop/renderer")).unwrap();
+        assert_eq!(settle_start_theme(&script, None), NEW_INSTALL_THEME);
+
+        // A folder in use keeps the earlier look, and its settings are not touched,
+        // also when they can not be read.
+        for (name, prefs) in [
+            ("plain", None),
+            ("prefs", Some("{\"gatewayUrl\": \"http://x\"}")),
+            ("broken", Some("\u{feff}{\"gatewayUrl\": ")),
+        ] {
+            let used = root.join(name);
+            fs::create_dir_all(&used).unwrap();
+            fs::write(used.join("sessions.db"), "x").unwrap();
+            if let Some(text) = prefs {
+                fs::write(used.join("desktop-prefs.json"), text).unwrap();
+            }
+            assert_eq!(settle_start_theme(&used, None), EARLIER_THEME, "{name}");
+            let after = fs::read_to_string(used.join("desktop-prefs.json")).ok();
+            assert_eq!(after.as_deref(), prefs, "{name}");
+        }
+
+        // Someone who comes from the older data folder is not new.
+        let moved = root.join("moved");
+        assert_eq!(settle_start_theme(&moved, Some(&new)), EARLIER_THEME);
+        assert!(!moved.exists());
+        assert_eq!(
+            settle_start_theme(&moved, Some(&root.join("no-older-folder"))),
+            NEW_INSTALL_THEME
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

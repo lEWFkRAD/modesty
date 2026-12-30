@@ -210,6 +210,19 @@ async fn two_computers_share_one_main() {
     assert!(passed_on(&at_home).is_empty());
     assert!(!model.prompts()[2].contains("on another computer"));
 
+    // A picture in Main also loads through the laptop.
+    let photo: modesty_core::ChatMessage = serde_json::from_value(json!({
+        "role": "user", "content": "look", "images": ["data:image/png;base64,cG5n"]
+    }))
+    .unwrap();
+    home.chats.append_message(&id, &photo).await.unwrap();
+    let newest = format!("/api/sessions/{id}/messages?view=chat&limit=1");
+    let (_, page) = answer(laptop.get(&newest)).await;
+    let link = page["messages"][0]["images"][0].as_str().unwrap();
+    let picture = laptop.get(link).send().await.unwrap();
+    assert_eq!(picture.status(), StatusCode::OK, "{link}");
+    assert_eq!(picture.bytes().await.unwrap(), "png");
+
     // The home goes away, and the laptop starts again meanwhile. Nothing meant for Main lands in
     // a chat on the laptop.
     home.server.abort();

@@ -336,7 +336,9 @@ fn path_without_token(uri: &Uri) -> String {
 }
 
 fn names_chat(uri: &Uri, id: &str) -> bool {
-    uri.path().split('/').any(|part| part == id)
+    // A picture's link has the id with its dashes escaped.
+    let is_id = |part: &str| percent_encoding::percent_decode_str(part).eq(id.bytes());
+    uri.path().split('/').any(is_id)
         || uri
             .query()
             .unwrap_or_default()

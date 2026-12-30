@@ -5,6 +5,10 @@
  * rows in Tools; the strip itself only says when Modesty waits for an OK.
  * It is as narrow as its pictures; a name shows when its button is pointed at.
  *
+ * The list of chats stands under headings: a day while a chat is fresh, then its
+ * month. Only Main and other people have a picture. A chat that was never used is
+ * not shown, but it is not deleted either.
+ *
  * The strip owns no data. It reads the chats from the host, what runs from the
  * panels that already poll for it, and people from window.StudioModules.People
  * when that is loaded (without it the People button and the filters stay away):
@@ -25,6 +29,10 @@
     firm: '<rect x="2.6" y="2.2" width="10.8" height="11.6" rx="1"/><path d="M5.600 5.200h1.400M9 5.200h1.400M5.600 8h1.400M9 8h1.400M6.700 13.800v-2.800h2.600v2.800"/>',
     tools: '<path d="M2.800 13.200l5.400-5.400M7.600 5.200a3.100 3.100 0 014.300-2.900L10 4.200 11.800 6l1.900-1.900a3.100 3.100 0 01-4.300 3.900"/>',
     find: '<circle cx="7" cy="7" r="4.600"/><path d="M10.500 10.500L14 14"/>',
+    plus: '<path d="M8 3.200v9.600M3.200 8h9.600"/>',
+    split: '<rect x="2" y="2.800" width="12" height="10.400" rx="1.300"/><path d="M8 2.800v10.400"/>',
+    rename: '<path d="M10.900 2.700l2.400 2.400-7.600 7.600-3 .600.600-3zM9.300 4.300l2.400 2.400"/>',
+    remove: '<path d="M2.800 4.300h10.400M6.300 4.300V2.700h3.400v1.600M4.200 4.300l.600 9h6.400l.600-9M6.700 6.800v4M9.300 6.800v4"/>',
     settings: '<circle cx="8" cy="8" r="2.200"/><path d="M8 1.900v1.700M8 12.400v1.700M1.900 8h1.700M12.400 8h1.700M3.700 3.700l1.200 1.200M11.100 11.100l1.200 1.200M12.300 3.700l-1.200 1.200M4.900 11.100l-1.200 1.200"/>',
   };
   const icon = (name, size = 19) => `<svg viewBox="0 0 16 16" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.350" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -91,16 +99,50 @@
     return d.toLocaleDateString([], { month: 'short', day: 'numeric', ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
   }
 
-  /** One list, Main first and then the newest. A project stands under its team. */
-  function chatRows(sessions = [], people = [], { filter = 'all', query = '' } = {}) {
+  const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const daysAgo = (at, now) => Math.round((midnight(now) - midnight(new Date(at))) / 86400000);
+
+  /** The heading a chat stands under: a day while it is fresh, then the month. */
+  function dayGroup(at, now = new Date()) {
+    const d = new Date(at);
+    if (!at || Number.isNaN(d.getTime())) return 'Older';
+    const days = daysAgo(at, now);
+    if (days <= 0) return 'Today';
+    if (days === 1) return 'Yesterday';
+    if (days < 7) return 'Last 7 days';
+    return d.toLocaleDateString([], { month: 'long', ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
+  }
+
+  /** The time in a row. Its heading already says "Yesterday", so the row says at what time. */
+  function rowTime(at, now = new Date()) {
+    const d = new Date(at);
+    if (!at || Number.isNaN(d.getTime())) return '';
+    return daysAgo(at, now) === 1 ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : shortTime(at, now);
+  }
+
+  /** A name without the marks of the text it was taken from: "## Status" is "Status". */
+  function plainTitle(title) {
+    const words = String(title || '').trim();
+    const plain = words
+      .replace(/^(?:#{1,6}|>|[-*+])\s+/, '')
+      .replace(/(\*\*|`)(?=\S)(.+?)\1/g, '$2')
+      .trim();
+    return plain || words;
+  }
+
+  /** One list, Main first and then the newest. A project stands under its team.
+   *  A chat that was opened and never used stays out, unless its id is in `keep`. */
+  function chatRows(sessions = [], people = [], { filter = 'all', query = '', keep = [] } = {}) {
+    const kept = new Set(keep);
+    const unnamed = (s) => { const t = (s.title || '').trim(); return !t || t === 'New session' || t === 'New chat'; };
+    const unused = (s) => s.main !== true && s.message_count === 0 && unnamed(s) && !kept.has(s.id);
     const words = query.trim().toLowerCase();
     const fits = (r) => !words || `${r.title || ''} ${r.line || ''}`.toLowerCase().includes(words);
     const own = filter === 'all' || filter === 'modesty'
-      ? sessions.map((s) => {
-        const title = (s.title || '').trim();
+      ? sessions.filter((s) => !unused(s)).map((s) => {
         return {
           kind: 'modesty', id: s.id, main: s.main === true, at: Date.parse(s.updated_at) || 0,
-          title: s.main === true ? 'Modesty' : (!title || title === 'New session' ? 'New chat' : title),
+          title: s.main === true ? 'Modesty' : (unnamed(s) ? 'New chat' : plainTitle(s.title)),
           line: (s.last_line || '').trim(), origin: typeof s.origin === 'string' ? s.origin.trim() : '',
         };
       })
@@ -135,7 +177,7 @@
     return 'chats';
   }
 
-  const pure = { runningState, shortTime, chatRows, placeOf, PLACES, TOOLS };
+  const pure = { runningState, shortTime, dayGroup, rowTime, plainTitle, chatRows, placeOf, PLACES, TOOLS };
   if (typeof module !== 'undefined' && module.exports) { module.exports = pure; return; }
 
   /* ── The page ────────────────────────────────────────────────────────── */
@@ -284,18 +326,35 @@
 
   const mark = '<span class="side-face is-modesty side-mark" aria-hidden="true"><img class="brand-icon brand-icon-dark" src="assets/app-icon-dark-256.png" alt="" /><img class="brand-icon brand-icon-light" src="assets/app-icon-light-256.png" alt="" /></span>';
 
+  /** Only Main and other people have a face. A list where every row has the same one says nothing with it. */
+  function faceHtml(r) {
+    if (r.main) return mark;
+    if (r.kind === 'modesty') return '';
+    return r.avatar || `<span class="side-face is-${esc(r.kind)}" aria-hidden="true">${esc((r.title || '?').trim().charAt(0).toUpperCase())}</span>`;
+  }
+
+  const actHtml = (id, title, label, more = '') => `<button type="button" class="side-act${more}" data-act="${id}" title="${title}" aria-label="${esc(label)}">${icon(id, 15)}</button>`;
+
   function rowHtml(r, active) {
-    const face = r.kind === 'modesty' ? mark : (r.avatar || `<span class="side-face is-${r.kind}" aria-hidden="true">${esc((r.title || '?').trim().charAt(0).toUpperCase())}</span>`);
-    const acts = r.kind !== 'modesty' ? '' : `<span class="side-acts">
-        <button type="button" class="m01-mini-btn" data-act="split" title="Open next to this chat" aria-label="Open ${esc(r.title)} next to this chat">▥</button>
-        ${r.main ? '' : `<button type="button" class="m01-mini-btn" data-act="rename" title="Rename" aria-label="Rename ${esc(r.title)}">✎</button>
-        <button type="button" class="m01-mini-btn is-danger" data-act="delete" title="Delete" aria-label="Delete ${esc(r.title)}">×</button>`}
-      </span>`;
-    return `<li class="side-row${active ? ' is-active' : ''}${r.main ? ' is-main' : ''}${r.nested ? ' is-nested' : ''}${r.running ? ' is-running' : ''}" data-kind="${esc(r.kind)}" data-id="${esc(r.id)}">
-      <button type="button" class="side-open"${active ? ' aria-current="true"' : ''}>${face}
-        <span class="side-text"><span class="side-title">${esc(r.title)}</span>${r.line || r.running ? `<span class="side-line">${r.running ? 'Working on it' : esc(r.line)}</span>` : ''}</span>
-        <span class="side-when">${r.main ? 'Pinned' : esc(r.origin || shortTime(r.at))}${r.badge ? `<b class="side-badge">${esc(r.badge)}</b>` : ''}</span>
+    const acts = r.kind !== 'modesty' ? '' : `<span class="side-acts">${actHtml('split', 'Open next to this chat', `Open ${r.title} next to this chat`)}${r.main ? '' : actHtml('rename', 'Rename', `Rename ${r.title}`) + actHtml('remove', 'Delete', `Delete ${r.title}`, ' is-danger')}</span>`;
+    const line = r.running ? 'Working on it' : r.line;
+    const state = [active && 'is-active', r.main && 'is-main', r.nested && 'is-nested', r.running && 'is-running', r.badge && 'is-unread'].filter(Boolean).map((c) => ` ${c}`).join('');
+    return `<li class="side-row${state}" data-kind="${esc(r.kind)}" data-id="${esc(r.id)}">
+      <button type="button" class="side-open"${active ? ' aria-current="true"' : ''}>
+        <span class="side-head">${faceHtml(r)}<span class="side-title" title="${esc(r.title)}">${esc(r.title)}</span><span class="side-when">${esc(r.origin || rowTime(r.at))}</span></span>
+        ${line || r.badge ? `<span class="side-sub"><span class="side-line">${esc(line || '')}</span>${r.badge ? `<b class="side-badge">${esc(r.badge)}</b>` : ''}</span>` : ''}
       </button>${acts}</li>`;
+  }
+
+  /** The rows, with a heading where a new day or month begins. A project stays with its team. */
+  function listHtml(rows, current) {
+    let group = '';
+    return rows.map((r) => {
+      const next = r.main ? '' : r.nested ? group : dayGroup(r.at);
+      const head = next === group ? '' : `<li class="side-day">${esc(next)}</li>`;
+      group = next;
+      return head + rowHtml(r, `${r.kind}:${r.id}` === current);
+    }).join('');
   }
 
   function renderList(force = false) {
@@ -306,9 +365,11 @@
     const query = panel.querySelector('.m01-sess-search-input').value;
     const current = view() === 'people' ? document.body.dataset.peopleOpen : `modesty:${host.getSessionId() || ''}`;
     const running = new Set([...document.querySelectorAll('#sessions .session-item.running')].map((n) => n.dataset.sessionId));
-    const rows = chatRows(host.getSessions() || [], folk?.rows?.() || [], { filter, query })
+    // A new chat has no messages yet. It shows while it is open here, beside this one, or at work.
+    const keep = [host.getSessionId(), ...running, ...(mods().SplitChat?.openIds?.() || [])].filter(Boolean);
+    const rows = chatRows(host.getSessions() || [], folk?.rows?.() || [], { filter, query, keep })
       .map((r) => ({ ...r, running: r.kind === 'modesty' && running.has(r.id) }));
-    const html = rows.map((r) => rowHtml(r, `${r.kind}:${r.id}` === current)).join('')
+    const html = listHtml(rows, current)
       || `<li class="side-empty">${query.trim() ? 'No chat found' : 'No chats yet'}</li>`;
     if (!force && html === lastList) return;
     lastList = html;
@@ -366,13 +427,13 @@
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'rename') rename(li);
     else if (act === 'split') { if (view() !== 'chat') host.switchView('chat'); mods().SplitChat?.open?.(li.dataset.id, li.querySelector('.side-title').textContent); }
-    else if (act === 'delete') {
+    else if (act === 'remove') {
       // A chat is gone for good, so the first press only asks.
       const b = e.target.closest('[data-act]');
       if (b.classList.contains('is-asking')) { realRow(li.dataset.id)?.querySelector('.sess-act-btn.del')?.click(); return; }
       b.classList.add('is-asking');
       b.textContent = 'Delete?';
-      b.addEventListener('blur', () => { b.classList.remove('is-asking'); b.textContent = '×'; }, { once: true });
+      b.addEventListener('blur', () => { b.classList.remove('is-asking'); b.innerHTML = icon('remove', 15); }, { once: true });
       b.focus();
     } else if (e.target.closest('.side-open')) openRow(li.dataset.kind, li.dataset.id);
   }
@@ -435,7 +496,7 @@
 
     const title = $('#header-title')?.textContent?.trim() || '';
     const name = $('#topbar-place');
-    const words = !title || title === 'Chat' || title === 'Main' ? 'Modesty' : title;
+    const words = !title || title === 'Chat' || title === 'Main' ? 'Modesty' : plainTitle(title);
     if (name && name.textContent !== words) name.textContent = words;
   }
 
@@ -457,7 +518,7 @@
     panel.className = 'side-chats';
     panel.id = 'side-chats';
     panel.setAttribute('aria-label', 'Chats');
-    panel.innerHTML = `<div class="side-top"><button type="button" class="m01-sess-cta" data-new title="New chat (Ctrl+N)">New</button><input type="search" class="m01-sess-search-input" placeholder="Find a chat" aria-label="Find a chat" /></div>
+    panel.innerHTML = `<div class="side-top"><label class="side-search">${icon('find', 14)}<input type="search" class="m01-sess-search-input" placeholder="Find a chat" aria-label="Find a chat" /></label><button type="button" class="m01-sess-cta" data-new title="New chat (Ctrl+N)">${icon('plus', 14)}New</button></div>
       <div class="side-filters hidden" role="group" aria-label="Show">${[['all', 'All'], ['people', 'People'], ['teams', 'Teams'], ['modesty', 'Modesty']].map(([id, label]) => `<button type="button" data-filter="${id}" aria-pressed="${id === 'all'}">${label}</button>`).join('')}</div>
       <ul class="side-list"></ul>`;
     listEl = panel.querySelector('.side-list');

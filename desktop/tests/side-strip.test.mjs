@@ -47,6 +47,37 @@ test('the search keeps what the gateway found, and looks through people itself',
   assert.deepEqual(names(rows), ['Chat a', 'Our house', 'Roof tiles']);
 });
 
+test('a chat that was never used stays out of the list, unless it is open or at work', () => {
+  const empty = (id, d, over = {}) => chat(id, d, { title: 'New session', message_count: 0, ...over });
+  const sessions = [empty('m', 1, { main: true, title: 'Main' }), empty('e1', 23), empty('e2', 23), empty('named', 22, { title: 'Taxes' }), chat('a', 20, { message_count: 4 })];
+  assert.deepEqual(strip.chatRows(sessions).map((r) => r.id), ['m', 'named', 'a']);
+  assert.deepEqual(strip.chatRows(sessions, [], { keep: ['e2'] }).map((r) => r.id), ['m', 'e2', 'named', 'a']);
+  // An older gateway does not say how many messages there are. Nothing is hidden on a guess.
+  assert.equal(strip.chatRows([chat('b', 27, { title: '' })]).length, 1);
+});
+
+test('a name does not show the marks of the text it was taken from', () => {
+  assert.equal(strip.plainTitle('## Status: step 6'), 'Status: step 6');
+  assert.equal(strip.plainTitle('**Bold** and `code`'), 'Bold and code');
+  assert.equal(strip.plainTitle('- first thing'), 'first thing');
+  for (const same of ['Room #4', 'a * b * c', '__init__.py', '#hashtag', '##', '']) assert.equal(strip.plainTitle(same), same);
+  assert.deepEqual(names(strip.chatRows([chat('a', 20, { title: '## Status' })])), ['Status']);
+});
+
+test('chats stand under their day, then under their month, and a row does not repeat its heading', () => {
+  assert.equal(strip.dayGroup(at(28, 9), NOW), 'Today');
+  assert.equal(strip.dayGroup(at(27, 23), NOW), 'Yesterday');
+  assert.equal(strip.dayGroup(at(22), NOW), 'Last 7 days');
+  assert.match(strip.dayGroup(at(21), NOW), /^[^\d]+$/);
+  assert.notEqual(strip.dayGroup(at(21), NOW), 'Last 7 days');
+  assert.match(strip.dayGroup(new Date(2025, 5, 3), NOW), /2025/);
+  assert.equal(strip.dayGroup(0, NOW), 'Older');
+  assert.equal(strip.dayGroup('nonsense', NOW), 'Older');
+  assert.match(strip.rowTime(at(27, 9), NOW), /9/);
+  assert.equal(strip.rowTime(at(3), NOW), strip.shortTime(at(3), NOW));
+  assert.equal(strip.rowTime('', NOW), '');
+});
+
 test('the times are short and plain', () => {
   assert.match(strip.shortTime(at(28, 9), NOW), /9/);
   assert.equal(strip.shortTime(at(27, 23), NOW), 'Yesterday');
@@ -119,4 +150,12 @@ test('the strip is wired into the app and the old menus are gone from the top ba
   for (const [file, name] of [['subagents-panel', 'summary:'], ['jobs-panel', 'summary()'], ['harness-ergonomics', 'activeTasks:']]) {
     assert.ok(read(`renderer/modules/${file}.js`).includes(name), `${file} must tell the strip what runs`);
   }
+});
+
+test('the line over the page shows for every workspace with its own colour, and for no other', () => {
+  const css = read('renderer/styles/layout.css');
+  const own = new Set([...css.matchAll(/^\[data-scope="([a-z]+)"\] \{ --scope-tint:/gm)].map((m) => m[1]));
+  const shown = css.match(/\.scope-hairline:not\(([^)]*)\) \{ background: none; \}/)[1];
+  assert.deepEqual(new Set([...shown.matchAll(/data-scope="([a-z]+)"/g)].map((m) => m[1])), own);
+  assert.ok(own.has('accounting') && !own.has('code'));
 });

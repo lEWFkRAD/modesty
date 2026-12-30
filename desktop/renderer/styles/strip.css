@@ -83,75 +83,95 @@
 
 /* ── The list of chats ─────────────────────────────────────────────────── */
 .side-chats {
+  --edge: 10px;
   position: relative;
   z-index: 525;
   flex: none;
-  width: 320px;
+  width: 304px;
   display: none;
   flex-direction: column;
   gap: 8px;
-  padding: 8px 8px 0;
+  padding: 8px var(--edge) 0;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
 }
 body.chats-open:is([data-active-view="chat"], [data-active-view="people"], :not([data-active-view])) .side-chats { display: flex; }
-.side-top { display: flex; gap: 8px; flex: none; }
-.side-top .m01-sess-cta { height: 32px; padding: 0 14px; font-size: 13px; font-weight: 600; }
-.side-top .m01-sess-search-input { height: 32px; font-size: 13px; }
-.side-filters { display: flex; gap: 6px; flex: none; }
+.side-top { display: flex; gap: 6px; flex: none; }
+.side-search { position: relative; flex: 1; min-width: 0; display: flex; color: var(--text-muted); }
+.side-search svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+.side-top .m01-sess-search-input { height: 32px; padding-left: 31px; border-radius: 6px; font-size: 13px; }
+.side-top .m01-sess-cta { gap: 5px; height: 32px; padding: 0 12px 0 9px; border-radius: 6px; font-size: 13px; font-weight: 600; }
+/* One key with a part for each choice, all as wide as the list. */
+.side-filters { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; flex: none; padding: 2px; border: 1px solid var(--border); border-radius: 6px; }
 .side-filters button {
-  height: 28px;
-  padding: 0 11px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
+  height: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 4px;
   background: transparent;
   color: var(--text-muted);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
 }
-.side-filters button:hover { background: var(--bg-hover); color: var(--text); }
-.side-filters button[aria-pressed="true"] { background: var(--text); border-color: var(--text); color: var(--bg); }
-.side-list { flex: 1; min-height: 0; margin: 0; padding: 0 0 10px; list-style: none; overflow-y: auto; }
+.side-filters button:hover { color: var(--text); }
+.side-filters button[aria-pressed="true"] { background: color-mix(in srgb, var(--text) 13%, transparent); color: var(--text); font-weight: 600; }
+/* The bar to scroll with stands in the edge of the list, so it never touches a row. */
+.side-list { flex: 1; min-height: 0; margin: 0 calc(var(--edge) * -1); padding: 0 calc(var(--edge) - 6px) 12px var(--edge); list-style: none; overflow-y: auto; scrollbar-gutter: stable; }
+.side-list::-webkit-scrollbar-thumb { background: transparent; }
+.side-list:is(:hover, :focus-within)::-webkit-scrollbar-thumb { background: var(--scroll-thumb); }
+.side-day { padding: 14px 10px 5px; font-size: 11.5px; font-weight: 600; line-height: 1.2; color: var(--text-dim); }
+.side-day:first-child { padding-top: 4px; }
 /* Rows out of sight are not laid out, so a list of hundreds of chats opens at once. */
-.side-row { position: relative; border-radius: 8px; content-visibility: auto; contain-intrinsic-size: auto 52px; }
-.side-open:focus-visible { outline-offset: -2px; }
-.side-row.is-nested { margin-left: 22px; }
+.side-row { position: relative; border-radius: 6px; content-visibility: auto; contain-intrinsic-size: auto 50px; }
+.side-row + .side-row { margin-top: 1px; }
+.side-row.is-nested { margin-left: 16px; }
 .side-row:hover { background: var(--bg-hover); }
-.side-row.is-active { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.side-row.is-active { background: color-mix(in srgb, var(--text) 9%, transparent); }
+/* The chat that is open has a light at its side. */
+.side-row.is-active::before { content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px; border-radius: 1px; background: var(--accent); pointer-events: none; }
 .side-open {
   width: 100%;
-  min-height: 52px;
   display: flex;
-  align-items: center;
-  gap: 11px;
-  padding: 7px 9px;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 10px 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 6px;
   background: transparent;
   color: var(--text);
+  font-family: var(--font-sans);
   text-align: left;
   cursor: pointer;
 }
-.side-face { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: var(--bg-hover); color: var(--text); font-size: 14px; font-weight: 600; }
-.side-face.is-team, .side-face.is-project { border-radius: 10px; }
-.side-face.is-modesty { background: none; }
-.side-face.is-modesty img { width: 30px; height: 30px; }
-.side-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.side-title, .side-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.side-title { font-size: 13.5px; font-weight: 600; }
-.side-line { font-size: 12px; color: var(--text-muted); }
+.side-head, .side-sub { display: flex; align-items: center; min-width: 0; }
+.side-head { gap: 7px; min-height: 18px; }
+.side-sub { gap: 8px; min-height: 16px; }
+.side-title, .side-line { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-title { font-size: 13.5px; font-weight: 500; line-height: 18px; }
+.side-row:is(.is-main, .is-active, .is-unread) .side-title { font-weight: 600; }
+.side-line { font-size: 12px; line-height: 16px; color: var(--text-muted); }
 .side-row.is-running .side-line { color: var(--accent); }
-.side-when { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; font-size: 11.5px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.side-acts { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); display: flex; gap: 4px; opacity: 0; pointer-events: none; }
-.side-row:is(:hover, :focus-within) .side-acts { opacity: 1; pointer-events: auto; }
-.side-row[data-kind="modesty"]:is(:hover, :focus-within) .side-when { display: none; }
-.side-row[data-kind="modesty"]:is(:hover, :focus-within) .side-text { margin-right: 88px; }
-.side-row.is-main:is(:hover, :focus-within) .side-text { margin-right: 30px; }
-.side-acts .m01-mini-btn { width: 26px; height: 26px; font-size: 13px; }
-.side-acts .m01-mini-btn.is-asking { width: auto; padding: 0 9px; font-size: 12px; font-weight: 600; background: var(--red); border-color: var(--red); color: #fff; }
-.side-acts:has(.is-asking) .m01-mini-btn:not(.is-asking) { display: none; }
-.side-rename { width: 100%; height: 36px; margin: 8px 0; }
+.side-when { flex: none; font-size: 11.5px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.side-row.is-active .side-when { color: var(--text-muted); }
+/* A face stands in the line of the name, so every name and every line begins at the same edge. */
+.side-face { flex: none; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; background: var(--bg-hover); color: var(--text); font-size: 10.5px; font-weight: 600; line-height: 1; }
+.side-face.is-team, .side-face.is-project { border-radius: 5px; }
+.side-face.is-modesty { background: none; }
+.side-face.is-modesty img { width: 20px; height: 20px; }
+.side-head .people-face { width: 18px; height: 18px; font-size: 10.5px; }
+.side-head .people-face svg { width: 12px; height: 12px; }
+/* What can be done with a chat. The row fades out under the buttons; nothing in it moves. */
+.side-acts { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: flex; gap: 1px; opacity: 0; pointer-events: none; }
+.side-row:is(:hover, :has(:focus-visible), :has(.is-asking)) .side-acts { opacity: 1; pointer-events: auto; }
+.side-row[data-kind="modesty"]:is(:hover, :has(:focus-visible), :has(.is-asking)) .side-open > span { -webkit-mask-image: linear-gradient(to left, transparent 80px, #000 108px); mask-image: linear-gradient(to left, transparent 80px, #000 108px); }
+.side-row.is-main:is(:hover, :has(:focus-visible)) .side-open > span { -webkit-mask-image: linear-gradient(to left, transparent 26px, #000 54px); mask-image: linear-gradient(to left, transparent 26px, #000 54px); }
+.side-act { flex: none; width: 27px; height: 27px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--text-muted); font-family: var(--font-sans); cursor: pointer; }
+.side-act:hover { background: color-mix(in srgb, var(--text) 12%, transparent); color: var(--text); }
+.side-act.is-danger:hover { color: var(--red); }
+.side-act.is-asking, .side-act.is-asking:hover { width: auto; padding: 0 10px; font-size: 12px; font-weight: 600; background: var(--red); color: var(--stop-fg, #fff); }
+.side-acts:has(.is-asking) .side-act:not(.is-asking) { display: none; }
+.side-rename { width: 100%; height: 34px; margin: 7px 0; }
 .side-empty { padding: 18px 10px; text-align: center; font-size: 13px; color: var(--text-muted); }
 /* Not enough room to push the chat aside: the list lies over it for a moment. */
 @media (max-width: 1000px) {
@@ -202,7 +222,7 @@ body.chats-open:is([data-active-view="chat"], [data-active-view="people"], :not(
 .side-foot .m01-output-toggle { padding: 9px 6px 2px; font-size: 12.5px; }
 .side-foot .m01-output-seg .m01-ef-btn { font-size: 12.5px; }
 
-.side-key:focus-visible, .side-open:focus-visible, .side-item:focus-visible, .side-filters button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.side-key:focus-visible, .side-open:focus-visible, .side-act:focus-visible, .side-item:focus-visible, .side-filters button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* A see-through window: these stand on the same tint as the top bar. */
 body.glass-window:is([data-active-view="chat"], [data-active-view="appearance"]) :is(.side-strip, .side-chats) { background: var(--glass-tint); }

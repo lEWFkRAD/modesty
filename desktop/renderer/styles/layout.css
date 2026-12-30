@@ -1118,6 +1118,9 @@ body[data-sys-state="alert"] .condition-pill { background: var(--red-dim); color
   transition: background 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.22s ease;
   flex-shrink: 0;
 }
+/* Only a workspace with a colour of its own shows the line. In any other one it would be the accent
+   colour over every page, and say nothing. */
+.scope-hairline:not([data-scope="accounting"], [data-scope="fleet"], [data-scope="personal"]) { background: none; }
 .scope-pill-icon:empty { display: none; }
 .popover-anchor { position: relative; }
 .scope-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; color: var(--text); font: inherit; font-size: 12px; font-weight: 560; cursor: pointer; white-space: nowrap; }

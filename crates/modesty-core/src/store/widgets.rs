@@ -63,7 +63,32 @@ pub struct WidgetInfo {
     pub updated_at: String,
 }
 
+impl WidgetInfo {
+    /// The widgets that come with Modesty.
+    pub fn ready() -> impl Iterator<Item = Self> {
+        widgets::mouse::ready().map(|(id, name, size)| Self {
+            id: id.to_string(),
+            name: name.to_string(),
+            size,
+            version: 1,
+            updated_at: String::new(),
+        })
+    }
+}
+
 impl WidgetRecord {
+    /// One that comes with Modesty and is not kept anywhere.
+    pub(crate) fn ready(id: &str, widget: Widget, session_id: Option<String>) -> Self {
+        Self {
+            id: id.to_string(),
+            version: 1,
+            session_id,
+            updated_at: String::new(),
+            widget,
+            state: WidgetState::default(),
+        }
+    }
+
     /// What each `{key}` stands for on a day, and which keys nobody has looked up yet or not for
     /// so long that the value may be wrong by now.
     pub fn values(&self, today: NaiveDate) -> (Map<String, Value>, BTreeSet<String>) {

@@ -362,6 +362,76 @@ fn find_sibling_binary(name: &str) -> Option<PathBuf> {
     None
 }
 
+const COMPANION: &str = "modesty-hologram";
+/// What Modesty starts may look at nothing and listen to nothing: it draws, and asks the gateway what is going on.
+const COMPANION_ARGS: [&str; 8] = [
+    "--size",
+    "compact",
+    "--stay",
+    "--no-mind",
+    "--no-screen",
+    "--no-camera",
+    "--no-mic",
+    "--no-speakers",
+];
+
+/// Is this the program file of the companion? An updated one is "(deleted)" while the old one still runs.
+fn is_companion_file(exe: &Path) -> bool {
+    exe.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.trim_end_matches(" (deleted)") == COMPANION)
+}
+
+/// The companions that run now, whoever started them. Only this user's: the others cannot be read.
+fn companion_pids() -> Vec<u32> {
+    let Ok(all) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    all.flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| is_companion_file(&exe))
+        })
+        .collect()
+}
+
+/// The mouse on the desktop: `status`, `start` (never a second one) or `stop`.
+fn companion(does: &str) -> Value {
+    let bin = find_sibling_binary(COMPANION);
+    let mut running = companion_pids();
+    let mut error = None;
+    match (does, &bin) {
+        ("start", Some(bin)) if running.is_empty() => {
+            match no_console(&mut Command::new(bin))
+                .args(COMPANION_ARGS)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Ok(mut child) => {
+                    running.push(child.id());
+                    std::thread::spawn(move || child.wait());
+                }
+                Err(e) => error = Some(e.to_string()),
+            }
+        }
+        ("start", None) => error = Some(format!("{COMPANION} is not installed")),
+        ("stop", _) => {
+            for pid in &running {
+                let _ = Command::new("kill").arg(pid.to_string()).status();
+            }
+            let patience = std::time::Instant::now();
+            while !running.is_empty() && patience.elapsed() < Duration::from_millis(1500) {
+                std::thread::sleep(Duration::from_millis(50));
+                running = companion_pids();
+            }
+        }
+        _ => {}
+    }
+    json!({ "ok": error.is_none(), "error": error, "installed": bin.is_some(), "running": !running.is_empty() })
+}
+
 fn resolve_modesty_bin() -> Option<PathBuf> {
     if let Ok(b) = std::env::var("MODESTY_BIN") {
         let p = PathBuf::from(b);
@@ -1589,21 +1659,16 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
             write_json_map(&desktop_prefs_path(), &cur);
             send_ipc_reply(webview, id, true, &load_media_permissions(&cur));
         }
-        "desktop:launch-hologram" => {
-            let res = if let Some(bin) = find_sibling_binary("modesty-hologram") {
-                match no_console(&mut Command::new(bin))
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                {
-                    Ok(_) => json!({ "ok": true, "backend": "rust" }),
-                    Err(e) => json!({ "ok": false, "error": e.to_string() }),
-                }
-            } else {
-                json!({ "ok": false, "error": "modesty-hologram binary not found" })
-            };
-            send_ipc_reply(webview, id, true, &res);
+        "desktop:launch-hologram" | "desktop:companion" => {
+            let does =
+                args.get("does")
+                    .and_then(Value::as_str)
+                    .unwrap_or(if cmd == "desktop:companion" {
+                        "status"
+                    } else {
+                        "start"
+                    });
+            send_ipc_reply(webview, id, true, &companion(does));
         }
         "desktop:launch-widget" => {
             let ok = std::env::current_exe()
@@ -2758,6 +2823,29 @@ mod tests {
         assert_eq!(normalize_ui_scale(-1.0), 1.0);
         assert_eq!(normalize_ui_scale(f64::NAN), 1.0);
         assert_eq!(normalize_ui_scale(f64::INFINITY), 1.0);
+    }
+
+    #[test]
+    fn the_companion_looks_at_nothing_and_listens_to_nothing() {
+        for eye in [
+            "--no-mind",
+            "--no-screen",
+            "--no-camera",
+            "--no-mic",
+            "--no-speakers",
+        ] {
+            assert!(COMPANION_ARGS.contains(&eye), "{eye} is missing");
+        }
+        assert!(is_companion_file(Path::new(
+            "/home/a/.local/bin/modesty-hologram"
+        )));
+        assert!(is_companion_file(Path::new(
+            "/usr/bin/modesty-hologram (deleted)"
+        )));
+        assert!(!is_companion_file(Path::new(
+            "/usr/bin/modesty-hologram-helper"
+        )));
+        assert!(!is_companion_file(Path::new("/usr/bin/modesty")));
     }
 
     #[test]

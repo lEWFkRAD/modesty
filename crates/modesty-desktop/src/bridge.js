@@ -67,6 +67,8 @@
       invoke('desktop:set-permission', { kind: String(kind || ''), granted: Boolean(granted) }),
     onPermissionDenied: (cb) => on('modesty:permission-denied', cb),
     launchDesktopHologram: () => invoke('desktop:launch-hologram'),
+    // 'status', 'start' or 'stop' → { installed, running }
+    companion: (does) => invoke('desktop:companion', { does: String(does || 'status') }),
     launchWidget: () => invoke('desktop:launch-widget'),
     relaunch: () => invoke('desktop:relaunch'),
     installUpdate: (opts) => invoke('desktop:install-update', opts || {}),

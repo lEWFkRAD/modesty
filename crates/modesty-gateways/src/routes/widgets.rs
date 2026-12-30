@@ -1,6 +1,6 @@
 //! Widgets for the home screen of a phone, over HTTP.
 //!
-//! - `GET /api/widgets` — the user's widgets, to pick one from.
+//! - `GET /api/widgets` — the user's widgets and the ones that come with Modesty, to pick one from.
 //! - `POST /api/widgets/read` — `{ content }`: the widgets in a message, in order, each with its id
 //!   or with what is wrong with it.
 //! - `POST /api/widgets/{id}/show` — the finished picture with the places of its keys and clocks.
@@ -21,7 +21,7 @@ use axum::{
 use base64::Engine as _;
 use chrono::{Local, NaiveDateTime};
 use modesty_core::widgets::{self, Drawn, Look, Tap};
-use modesty_core::{ModestyRuntime, WidgetRecord};
+use modesty_core::{ModestyRuntime, WidgetInfo, WidgetRecord};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -45,7 +45,9 @@ pub(crate) async fn api_widgets_list(
     State(rt): State<Arc<ModestyRuntime>>,
 ) -> Result<Json<Value>, ApiError> {
     super::assets::sync_assets_once(&rt).await;
-    let widgets = rt.sessions.widgets().await.map_err(internal)?;
+    let mut widgets = rt.sessions.widgets().await.map_err(internal)?;
+    // Last: a phone starts with the first one.
+    widgets.extend(WidgetInfo::ready());
     Ok(Json(json!({ "widgets": widgets })))
 }
 
@@ -120,16 +122,21 @@ pub(crate) async fn api_widget_show(
 }
 
 async fn shown(rt: &Arc<ModestyRuntime>, id: &str, req: ShowReq) -> Result<Value, ApiError> {
-    let mut found = record(rt, id).await?;
-    if req.on_phone {
+    let now = req.now.unwrap_or_else(|| Local::now().naive_local());
+    let ready = rt.ready_widget(id, now).await.map_err(internal)?;
+    let kept = ready.is_none();
+    let mut found = match ready {
+        Some(ready) => ready,
+        None => record(rt, id).await?,
+    };
+    if req.on_phone && kept {
         rt.sessions
             .widget_is_on_a_phone(id)
             .await
             .map_err(internal)?;
         found = record(rt, id).await?;
     }
-    let looking = rt.look_up_new_widget(&found).await;
-    let now = req.now.unwrap_or_else(|| Local::now().naive_local());
+    let looking = kept && rt.look_up_new_widget(&found).await;
     let (usual_w, usual_h) = found.widget.size.points();
     let size = (req.width.unwrap_or(usual_w), req.height.unwrap_or(usual_h));
     let drawn = drawn(&found, size, req.scale.unwrap_or(2.0), now, req.own_clocks).await?;
@@ -326,6 +333,24 @@ mod tests {
             .decode(first["picture"].as_str().unwrap())
             .unwrap();
         assert!(picture.starts_with(b"\x89PNG"));
+        // The mouse comes with Modesty, after the widgets that were made.
+        let list = client.get(format!("{base}/api/widgets")).send().await;
+        let list = read(list.unwrap().text().await.unwrap());
+        let ids: Vec<&str> = (0..3)
+            .map(|i| list["widgets"][i]["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, [id.as_str(), "mouse", "mouse-wide"]);
+        let ask = json!({ "scale": 1, "now": now, "on_phone": true });
+        let mouse = read(post("/api/widgets/mouse-wide/show".into(), ask).await.1);
+        assert_eq!(
+            (&mouse["words"], &mouse["size"]),
+            (&json!("All quiet"), &json!("medium"))
+        );
+        assert_eq!(
+            (&mouse["session_id"], &mouse["looking"]),
+            (&Value::Null, &json!(false))
+        );
+        assert!(mouse["picture"].is_string());
         // The phone does not get a picture twice.
         let ask = json!({ "scale": 1, "now": now, "have": first["tag"] });
         assert_eq!(

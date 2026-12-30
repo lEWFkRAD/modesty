@@ -2310,6 +2310,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
     if (!view) return;
     if (liveBar) renderTurnLiveBar(liveBar, view);
     if (isVisibleSession()) {
+      studioEmit('turn:live', view);
       if (view.phase === 'writing') {
         // content_delta switches between writing and coding at each code fence.
         if (document.body.dataset.workMode !== 'coding') setDataIfChanged(document.body, 'workMode', 'writing');
@@ -3642,6 +3643,7 @@ async function init() {
   window.StudioModules?.Omnibox?.init?.(studioHost);
   window.StudioModules?.HarnessErgonomics?.init?.(studioHost);
   window.StudioModules?.SubagentsPanel?.init?.(studioHost);
+  window.StudioModules?.PaperMouse?.init?.(studioHost);
   window.StudioModules?.BuildWatchPanel?.init?.(studioHost);
   initSplitInspectorResizer();
   window.StudioModules?.JobsPanel?.init?.(studioHost);
@@ -4158,7 +4160,7 @@ async function init() {
   $('#refresh-approvals').onclick = loadApprovals;
   $('#refresh-rsi').onclick = loadRsi;
   $('#btn-launch-desktop-hologram')?.addEventListener('click', () => {
-    window.modestyDesktop?.launchDesktopHologram?.();
+    window.StudioModules?.PaperMouse?.toggleCompanion?.();
   });
   $('#refresh-audit').onclick = loadAudit;
   $('#refresh-plugins').onclick = loadPluginsAndVault;

@@ -1,0 +1,22 @@
+/* The paper mouse on the message box (modules/paper-mouse.js). */
+.paper-mouse, .paper-mouse-hit { position: absolute; left: 0; top: 0; z-index: 3; }
+.paper-mouse { width: 176px; height: 176px; pointer-events: none; transition: transform 0.45s ease; }
+.paper-mouse-hit { width: 68px; height: 100px; padding: 0; border: 0; background: none; cursor: pointer; }
+.paper-mouse[hidden], .paper-mouse-hit[hidden], .paper-mouse.hidden, .paper-mouse-hit.hidden { display: none; }
+.paper-mouse-menu {
+  position: fixed; z-index: var(--z-toast, 1100); width: 268px; padding: 7px;
+  background: var(--bg-elevated, #26262a); color: var(--text, #f7eee2);
+  border: 1px solid var(--border, #3e3e45); border-radius: 14px;
+}
+.paper-mouse-menu .pm-tricks { display: grid; grid-template-columns: 1fr 1fr; }
+.paper-mouse-menu .pm-row {
+  display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 28px; padding: 0 10px;
+  border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; font-size: 13.5px; text-align: left; cursor: pointer;
+}
+.paper-mouse-menu .pm-row:hover, .paper-mouse-menu .pm-row:focus-visible { background: color-mix(in srgb, currentColor 9%, transparent); }
+.paper-mouse-menu .pm-line { height: 1px; margin: 6px 10px; background: var(--border, #3e3e45); }
+.paper-mouse-menu .pm-switch::after {
+  content: ''; width: 32px; height: 18px; border-radius: 9px;
+  background: radial-gradient(circle at 9px 9px, #f7eee2 0 7px, transparent 7.5px), color-mix(in srgb, currentColor 30%, transparent);
+}
+.paper-mouse-menu .pm-switch[aria-checked="true"]::after { background: radial-gradient(circle at 23px 9px, #f7eee2 0 7px, transparent 7.5px), #fd5114; }

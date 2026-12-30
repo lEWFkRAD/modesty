@@ -3,7 +3,8 @@
 
 use serde::Serialize;
 
-use crate::store::Asset;
+use crate::store::{Asset, WidgetRecord};
+use crate::widgets::mouse;
 
 use super::ModestyRuntime;
 
@@ -49,6 +50,19 @@ fn short(text: &str) -> String {
 }
 
 impl ModestyRuntime {
+    /// A widget that comes with Modesty, as it looks now. `None` when no such widget comes with it.
+    pub async fn ready_widget(
+        &self,
+        id: &str,
+        clock: chrono::NaiveDateTime,
+    ) -> anyhow::Result<Option<WidgetRecord>> {
+        let Some(size) = mouse::size_of(id) else {
+            return Ok(None);
+        };
+        let shown = mouse::at(size, &self.glance().await?, clock);
+        Ok(shown.map(|(widget, chat)| WidgetRecord::ready(id, widget, chat)))
+    }
+
     pub async fn glance(&self) -> anyhow::Result<Glance> {
         let now = chrono::Utc::now().timestamp_millis();
         let turns = self.sessions.other_turns("", now).await?;

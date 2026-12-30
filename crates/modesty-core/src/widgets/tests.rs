@@ -349,3 +349,96 @@ fn draw_a_folder() {
         std::fs::write(format!("{to}/{name}.png"), drawn.png).unwrap();
     }
 }
+
+/// Every state of the ready-made mouse. With `MOUSE_PICTURES` set to a folder the pictures land there.
+#[test]
+fn the_mouse_does_what_modesty_does() {
+    use crate::runtime::glance::{Glance, GlanceAsk, GlanceWork};
+    let work = |what: &str| GlanceWork {
+        session_id: "chat".into(),
+        chat: "Taxes".into(),
+        what: what.into(),
+        started_ms: 0,
+    };
+    let ask = GlanceAsk {
+        id: "1".into(),
+        session_id: "other".into(),
+        what: "Send the letter to the printer {now}".into(),
+        quick: false,
+    };
+    let long = "Compare the three quotes for the new roof and write down which one is the best";
+    let quiet = Glance::default;
+    let cases = [
+        ("rest", quiet(), "2026-12-29T14:20", "All quiet", None),
+        ("sleep", quiet(), "2026-12-29T03:20", "All quiet", None),
+        (
+            "work",
+            Glance {
+                working: vec![work(long)],
+                ..quiet()
+            },
+            "2026-12-29T14:20",
+            "At work, 2:20 PM",
+            Some("chat"),
+        ),
+        (
+            "helpers",
+            Glance {
+                working: vec![work(long)],
+                helpers: 3,
+                ..quiet()
+            },
+            "2026-12-29T03:20",
+            "3 helpers, 3:20 AM",
+            Some("chat"),
+        ),
+        (
+            "ask",
+            Glance {
+                working: vec![work(long)],
+                helpers: 1,
+                waiting: vec![ask],
+                piece: None,
+            },
+            "2026-12-29T14:20",
+            "Needs you, 2:20 PM, Send the letter to the printer {now}",
+            Some("other"),
+        ),
+    ];
+    let mut seen = BTreeSet::new();
+    for (name, glance, clock, words, chat) in cases {
+        for size in [Size::Small, Size::Medium] {
+            let clock = moment(clock).unwrap();
+            let (widget, opens) = mouse::at(size, &glance, clock).unwrap();
+            assert_eq!((widget.size, opens.as_deref()), (size, chat), "{name}");
+            let (width, height) = size.points();
+            let none = BTreeSet::new();
+            let look = Look {
+                width,
+                height,
+                scale: 3.0,
+                now: clock,
+                ..shown(&widget.start, &none)
+            };
+            let drawn = draw(&widget, &look).unwrap();
+            if size == Size::Small {
+                assert!(drawn.words.starts_with(words), "{name}: {}", drawn.words);
+            }
+            assert!(!drawn.changes_daily && drawn.spots.is_empty());
+            // His ear is somewhere on it.
+            let mut reader = png::Decoder::new(drawn.png.as_slice()).read_info().unwrap();
+            let mut dots = vec![0; reader.output_buffer_size()];
+            reader.next_frame(&mut dots).unwrap();
+            let ear = dots
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .any(|[r, g, b]| *r > 170 && *g < 110 && *b < 70);
+            assert!(ear, "{name} {size:?} shows no mouse");
+            if let Ok(to) = std::env::var("MOUSE_PICTURES") {
+                std::fs::write(format!("{to}/{name}-{size:?}.png"), &drawn.png).unwrap();
+            }
+            assert!(seen.insert(drawn.png), "{name} looks like another state");
+        }
+    }
+}

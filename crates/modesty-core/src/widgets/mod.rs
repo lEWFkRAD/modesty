@@ -11,6 +11,7 @@
 mod art;
 mod draw;
 mod icons;
+pub(crate) mod mouse;
 mod text;
 
 pub use draw::{draw, Drawn, Look, Spot};

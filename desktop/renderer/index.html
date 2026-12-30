@@ -846,9 +846,13 @@
                   <img id="pairing-qr" alt="Pairing QR code" width="360" height="360">
                   <div class="card-sub" id="pairing-caption"></div>
                 </div>
+                <label class="toggle-row">
+                  <div><div class="toggle-title">Mouse on the message box</div><div class="toggle-sub">Shows what Modesty is doing. Click him for a trick, right-click for more.</div></div>
+                  <input type="checkbox" id="set-paper-mouse">
+                </label>
                 <div class="set-row">
-                  <div><div class="toggle-title">Desktop companion</div><div class="toggle-sub">A small hologram that sits on your desktop.</div></div>
-                  <button type="button" class="btn-ghost" id="btn-launch-desktop-hologram" title="Launch native modesty-hologram companion">Launch</button>
+                  <div><div class="toggle-title">Desktop companion</div><div class="toggle-sub" id="companion-note">The same mouse on your desktop, on top of every window.</div></div>
+                  <button type="button" class="btn-ghost" id="btn-launch-desktop-hologram">Start</button>
                 </div>
               </div>
             </section>
@@ -1250,6 +1254,7 @@
   <script src="modules/people-work.js"></script>
   <script src="modules/people-panel.js"></script>
   <script src="modules/side-strip.js"></script>
+  <script src="modules/paper-mouse.js"></script>
   <script src="app.js"></script>
   <script src="modules/nocturne-upgrades.js"></script>
   <script src="modules/document-reader.js"></script>

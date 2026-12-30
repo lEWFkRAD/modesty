@@ -105,6 +105,29 @@ function Start-ModestyServer {
     Start-ScheduledTask -TaskName $taskName
 }
 
+function Get-MissingModelKey {
+    # config.staff.toml reads the model key from this PC's vault (secret://scope/name).
+    # Returns that name when it is not stored here; without it Modesty starts but cannot answer.
+    param([string]$ExePath)
+    $wanted = [regex]::Match((Get-Content -Path $ConfigSrc -Raw), '(?m)^\s*api_key\s*=\s*"(secret://[^"]+)"')
+    if (-not $wanted.Success) { return "" }
+    $ErrorActionPreference = "Continue"
+    # Lists names only, never values.
+    $stored = @(& $ExePath secret list --data-dir $DataDir 2>$null | ForEach-Object { ([string]$_).Trim() })
+    $global:LASTEXITCODE = 0
+    if ($stored -contains $wanted.Groups[1].Value) { return "" }
+    return $wanted.Groups[1].Value
+}
+
+$ConfigSrc = Join-Path $ScriptDir "config.staff.toml"
+$StoreKeyHint = "Store it with: & '$DestBin' secret set model api_key --data-dir '$DataDir'"
+
+# Leave a working desk alone until the key is stored.
+if (Test-Path $DestBin) {
+    $missingKey = Get-MissingModelKey -ExePath $DestBin
+    if ($missingKey) { throw "$missingKey is not in this PC's vault, nothing was changed. $StoreKeyHint" }
+}
+
 # 1. Install binary with backup + rollback guard
 $BackupBin = ""
 if ($BinaryPath -and (Test-Path $BinaryPath)) {
@@ -122,7 +145,6 @@ if ($BinaryPath -and (Test-Path $BinaryPath)) {
 # 2. Layered firm config (config.firm.toml = fleet-locked base; config.toml = per-desk preferences)
 $FirmConfigDest = Join-Path $DataDir "config.firm.toml"
 $ConfigDest = Join-Path $DataDir "config.toml"
-$ConfigSrc = Join-Path $ScriptDir "config.staff.toml"
 
 if (Test-Path $FirmConfigDest) {
     Copy-Item -Path $FirmConfigDest -Destination "$FirmConfigDest.bak-$BackupStamp" -Force
@@ -342,6 +364,8 @@ $plugins = Invoke-RestMethod -Uri "http://$BindAddr/api/plugins" -Headers $authH
 $docReader = Invoke-RestMethod -Uri "http://$BindAddr/api/doc-reader/status" -Headers $authHeaders -TimeoutSec 5
 
 Write-Host "[modesty-install] OK: Modesty healthy on http://$BindAddr (data_dir=$DataDir)"
+$missingKey = Get-MissingModelKey -ExePath $DestBin
+if ($missingKey) { Write-Warning "[modesty-install] Modesty cannot answer yet: $missingKey is not in this PC's vault. $StoreKeyHint" }
 [PSCustomObject]@{
     DataDir          = $DataDir
     Health           = $health.ok

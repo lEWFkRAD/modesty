@@ -8,7 +8,7 @@ This folder contains the repeatable enterprise deployment, update, memory-isolat
    - Matches `modesty-core` (`default_modesty_data_dir()`) and `modesty-desktop` (`modesty_dir()`) across both MSIX and direct staff installs (overrideable via `MODESTY_DATA_DIR`).
    - `install-staff.ps1` and `update-modesty.ps1` automatically and non-destructively migrate user state (`config.toml`, `vault.enc`, `master.key`, SQLite DBs, tokens, opt-in plugins, skills) from legacy `%USERPROFILE%\.modesty` into `%LOCALAPPDATA%\Modesty`, and repair stale `data_dir = "~/.modesty"` / `model = "qwen4-35b-a3b"` entries in `config.toml` (with a timestamped `.bak` copy).
 2. **Layered firm config (`config.firm.toml` + `config.toml`):**
-   - `config.firm.toml` is fleet-managed and overwritten on updates (defaulting to `glimmer-1.5-abliterated` on Onyx-Linux `:8010`).
+   - `config.firm.toml` is fleet-managed and overwritten on updates (`glimmer-1.5-abliterated` at `https://api.onyxisystems.com/v1`). The key is not in the file: it is read from `secret://model/api_key` in the desk's vault.
    - `config.toml` holds per-desk preferences (`cwd`, `thinking_level`, private `hindsight_bank = "staff-<desk>"`).
    - Hard security locks are enforced in `modesty-core`: user edits in `config.toml` can never remove firm `deny_command_patterns`, weaken `Confirm`/`Deny` policy decisions, enable `auto_approve`, unhide restricted models, or redirect private memory writes onto `hindsight_shared_bank`.
 3. **Split Hindsight memory + zero-SSH HTTP team wiki:**
@@ -45,6 +45,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\install-staff
     -HeartbeatToken "<token-from-onyx>"
 ```
 Add `-EnableSage50` only on authorized accounting machines.
+
+Then store the model key on that desk (it asks for the key and does not show it in the shell history). Until then Modesty runs but cannot answer:
+```powershell
+& "$env:USERPROFILE\.local\bin\modesty.exe" secret set model api_key --data-dir "$env:LOCALAPPDATA\Modesty"
+```
+On a desk that already has Modesty, `install-staff.ps1` and `update-modesty.ps1` change nothing while the key is missing; the updater writes `SKIPPED` to `updater.log`. An updater from before 2026-12-30 does not check this, so store the key on such a desk before you publish to its channel.
 
 > **One-time migration note for pre-Dec-2026 desks:** Desks whose existing `"Modesty Updater"` scheduled task still points at `%USERPROFILE%\.modesty\update-modesty.ps1` must be upgraded once via `fleet-push-modesty.ps1 -Stage push` or by running the new `install-staff.ps1` / `releases\<ver>\update-modesty.ps1`. That migrates state into `%LOCALAPPDATA%\Modesty` and repoints the scheduled tasks; all future updates then pull automatically.
 

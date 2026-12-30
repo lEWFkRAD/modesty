@@ -65,6 +65,36 @@ function Test-Healthy {
     }
 }
 
+function Get-MissingVaultSecrets {
+    # A firm config can point api_key at this PC's vault (secret://scope/name). Installing
+    # one before the secret is stored takes the desk down, so report what is missing.
+    param([string]$FirmConfig, [string]$Modesty, [string]$Data)
+    if (-not (Test-Path -LiteralPath $FirmConfig)) { return @() }
+    $needed = @(Select-String -LiteralPath $FirmConfig -Pattern '^\s*api_key\s*=\s*["''](secret://[^"'']+)["'']' |
+        ForEach-Object { $_.Matches[0].Groups[1].Value })
+    if ($needed.Count -eq 0) { return @() }
+    $stored = @()
+    if (Test-Path -LiteralPath $Modesty) {
+        $ErrorActionPreference = "Continue"
+        # Lists names only, never values.
+        $stored = @(& $Modesty secret list --data-dir $Data 2>$null | ForEach-Object { ([string]$_).Trim() })
+        $global:LASTEXITCODE = 0
+    }
+    return @($needed | Where-Object { $stored -notcontains $_ })
+}
+
+function Restore-FirmConfig {
+    # Put back the fleet config files saved before the update.
+    foreach ($name in @("config.firm.toml", "scopes.toml")) {
+        $prev = Join-Path $DataDir "$name.prev"
+        try {
+            if (Test-Path -LiteralPath $prev) {
+                Copy-Item -LiteralPath $prev -Destination (Join-Path $DataDir $name) -Force
+            }
+        } catch { Write-Log "WARNING: could not restore ${name}: $($_.Exception.Message)" }
+    }
+}
+
 $ChannelFile = Join-Path $DeployRoot "channels\$Channel.json"
 if (-not (Test-Path $ChannelFile)) {
     Write-Log "Channel file unavailable: $ChannelFile (skipping)"
@@ -88,6 +118,13 @@ if (Test-Path $StatePath) {
 
 if (-not $Force -and $CurrentState -and $CurrentState.version -eq $TargetVersion -and $CurrentState.sha256 -eq $ExpectedHash -and (Test-Path $DestBin)) {
     Write-Log "Up to date ($Channel @ $TargetVersion)"
+    exit 0
+}
+
+# Leave a working desk alone until every secret the new firm config needs is stored here.
+$Missing = @(Get-MissingVaultSecrets -FirmConfig (Join-Path $ReleaseDir "config.firm.toml") -Modesty $DestBin -Data $DataDir)
+if ($Missing.Count -gt 0) {
+    Write-Log "SKIPPED ${TargetVersion}: not stored in this PC's vault: $($Missing -join ', '). Staying on the current version."
     exit 0
 }
 
@@ -122,6 +159,12 @@ $BackupBin = ""
 if (Test-Path $DestBin) {
     $BackupBin = "$DestBin.prev"
     Copy-Item -Path $DestBin -Destination $BackupBin -Force
+}
+foreach ($name in @("config.firm.toml", "scopes.toml")) {
+    $cur = Join-Path $DataDir $name
+    $prev = "$cur.prev"
+    if (Test-Path -LiteralPath $cur) { Copy-Item -LiteralPath $cur -Destination $prev -Force }
+    elseif (Test-Path -LiteralPath $prev) { Remove-Item -LiteralPath $prev -Force }
 }
 
 $task = Get-ScheduledTask -TaskName "Modesty Server" -ErrorAction SilentlyContinue
@@ -173,6 +216,7 @@ try {
     if ($BackupBin -and (Test-Path $BackupBin)) {
         try { Copy-Item -Path $BackupBin -Destination $DestBin -Force } catch { Write-Log "WARNING: could not restore modesty.exe: $($_.Exception.Message)" }
     }
+    Restore-FirmConfig
     if ($task) { Start-ScheduledTask -TaskName "Modesty Server" }
     else { Start-Process -FilePath $DestBin -ArgumentList @("serve", "--bind", $BindAddr) -WindowStyle Hidden }
     throw "Update to $TargetVersion failed: $why"
@@ -200,6 +244,7 @@ if (-not $Healthy) {
         Get-Process -Name "modesty" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         Start-Sleep -Milliseconds 600
         Copy-Item -Path $BackupBin -Destination $DestBin -Force
+        Restore-FirmConfig
         if ($task) { Start-ScheduledTask -TaskName "Modesty Server" }
     }
     throw "Update to $TargetVersion failed health check and was rolled back."

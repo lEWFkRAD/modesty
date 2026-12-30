@@ -703,6 +703,9 @@ fn windows_staff_firm_config_and_scopes_enforce_defaults_and_migration_locks() {
     let loaded = ModestyConfig::load(Some(&dir.join("config.toml"))).unwrap();
     assert!(loaded.firm_config_active);
     assert_eq!(loaded.model, "glimmer-1.5-abliterated");
+    // Desks reach the model without Tailscale; the key stays in each desk's vault.
+    assert_eq!(loaded.base_url, "https://api.onyxisystems.com/v1");
+    assert_eq!(loaded.api_key.as_deref(), Some("secret://model/api_key"));
     // A desk cannot switch People back on by itself.
     assert!(!loaded.extension_controls.peers_enabled);
     assert_eq!(

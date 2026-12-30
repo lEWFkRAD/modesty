@@ -1,10 +1,11 @@
 # Contoso Firm Staff Workstation Modesty Configuration
-# Inference goes directly to Onyx-Linux over Tailscale (:8010).
+# Inference goes to api.onyxisystems.com; the key is read from this PC's encrypted vault.
 # TIR is off on remote Windows workstations; outer tools and MCP servers run locally/tailnet.
 # data_dir is intentionally omitted so Modesty resolves %LOCALAPPDATA%\Modesty on Windows
 # (and ~/.modesty on Unix), matching modesty-core and modesty-desktop defaults.
 
-base_url = "http://onyx-linux.tail0a1b2c.ts.net:8010/v1"
+base_url = "https://api.onyxisystems.com/v1"
+api_key = "secret://model/api_key"
 model = "glimmer-1.5-abliterated"
 thinking_level = "low"
 tir_mode = "off"

@@ -65,7 +65,7 @@ foreach ($hostName in $Targets) {
         & ssh -o ConnectTimeout=6 -o BatchMode=yes $hostName "New-Item -ItemType Directory -Force -Path `"$remoteStagePs\desktop`" | Out-Null"
         & scp -q -r (Join-Path $RepoRoot "desktop\renderer") "${hostName}:${remoteStageScp}/desktop/"
         & scp -q -r (Join-Path $RepoRoot "desktop\widget") "${hostName}:${remoteStageScp}/desktop/"
-        foreach ($asset in @("icon.png", "icon-light.png", "BRAND.md", "launch.cmd")) {
+        foreach ($asset in @("icon.ico", "icon.png", "icon-light.png", "BRAND.md", "launch.cmd")) {
             $assetPath = Join-Path $RepoRoot "desktop\$asset"
             if (Test-Path $assetPath) {
                 & scp -q $assetPath "${hostName}:${remoteStageScp}/desktop/$asset"

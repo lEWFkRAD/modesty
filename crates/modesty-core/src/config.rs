@@ -250,6 +250,8 @@ pub struct ModestyConfig {
     #[serde(default = "default_modesty_data_dir_string")]
     pub data_dir: String,
     pub bind_addr: String,
+    /// Empty or left out: no chat may write to Modesty.
+    #[serde(default)]
     pub telegram_allowed_chat_ids: Vec<i64>,
     #[serde(default = "default_system_prompt_string")]
     pub system_prompt: String,
@@ -1413,6 +1415,15 @@ mod config_tests {
         let cfg: ModestyConfig = toml::from_str(text).expect("config.example.toml must load");
         assert_eq!(cfg.system_prompt, SYSTEM_PROMPT);
         assert!(!cfg.cwd.is_empty());
+    }
+
+    #[test]
+    fn a_config_without_telegram_chats_loads_and_allows_none() {
+        let text = include_str!("../../../config.example.toml");
+        let old = text.replace("telegram_allowed_chat_ids = []\n", "");
+        assert_ne!(old, text);
+        let cfg: ModestyConfig = toml::from_str(&old).expect("an older config must load");
+        assert!(cfg.telegram_allowed_chat_ids.is_empty());
     }
 
     #[cfg(unix)]

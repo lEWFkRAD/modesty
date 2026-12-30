@@ -32,7 +32,7 @@ fn memory_stats_are_populated_and_consistent() {
     // The page file query, not the commit-based fallback, should work.
     #[cfg(windows)]
     {
-        let (total, in_use) = win_mem::page_file_usage().expect("page file query");
+        let (total, in_use) = crate::web::win_mem::page_file_usage().expect("page file query");
         assert!(in_use <= total);
     }
 }

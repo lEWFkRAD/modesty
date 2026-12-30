@@ -71,6 +71,7 @@ impl Gateway {
 }
 
 #[tokio::test]
+#[cfg_attr(not(target_os = "linux"), ignore = "only Linux tells accounts apart")]
 async fn on_admits_this_accounts_programs_and_nobody_elses() {
     let gw = gateway(GatewayAuth::On, Some(TOKEN));
     let bearer = format!("Bearer {TOKEN}");
@@ -96,6 +97,7 @@ async fn on_admits_this_accounts_programs_and_nobody_elses() {
 }
 
 #[tokio::test]
+#[cfg_attr(not(target_os = "linux"), ignore = "only Linux tells accounts apart")]
 async fn on_does_not_mistake_proxies_or_web_pages_for_this_account() {
     let gw = gateway(GatewayAuth::On, Some(TOKEN));
     let local = ("host", LOOPBACK);
@@ -171,6 +173,7 @@ async fn tokenless_health_checks_see_liveness_only() {
 }
 
 #[tokio::test]
+#[cfg_attr(not(target_os = "linux"), ignore = "only Linux tells accounts apart")]
 async fn sign_in_state_matches_the_gate() {
     let gw = gateway(GatewayAuth::On, Some(TOKEN));
     let check = "/api/auth/check";
@@ -253,6 +256,7 @@ async fn web_pages_cannot_open_the_terminal_or_voice_sockets() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "only Linux tells accounts apart")]
 fn failed_sign_ins_count_against_whoever_made_them() {
     let headers = |pairs: &[(&'static str, &'static str)]| -> HeaderMap {
         pairs

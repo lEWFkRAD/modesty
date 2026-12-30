@@ -244,6 +244,10 @@ fn fake_pci(root: &std::path::Path, addr: &str, vendor: &str, class: &str, statu
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "sysfs names have a colon, which Windows does not allow"
+)]
 fn gpu_probe_is_skipped_only_when_every_nvidia_adapter_is_suspended() {
     let tmp = || tempfile::tempdir().expect("tempdir");
 

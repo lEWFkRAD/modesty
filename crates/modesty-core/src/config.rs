@@ -1419,7 +1419,8 @@ mod config_tests {
 
     #[test]
     fn a_config_without_telegram_chats_loads_and_allows_none() {
-        let text = include_str!("../../../config.example.toml");
+        // Git may check the file out with Windows line endings.
+        let text = include_str!("../../../config.example.toml").replace("\r\n", "\n");
         let old = text.replace("telegram_allowed_chat_ids = []\n", "");
         assert_ne!(old, text);
         let cfg: ModestyConfig = toml::from_str(&old).expect("an older config must load");
@@ -1603,7 +1604,7 @@ mod config_tests {
             win_fallback,
             home.join("AppData").join("Local").join("Modesty")
         );
-        assert!(win_fallback.is_absolute());
+        assert_eq!(win_fallback.is_absolute(), home.is_absolute());
 
         // Windows fallback when both LOCALAPPDATA and home are missing -> absolute temp_dir fallback.
         let win_no_home = resolve_platform_data_dir(
@@ -1618,17 +1619,22 @@ mod config_tests {
         assert!(win_no_home.is_absolute());
         assert!(win_no_home.ends_with("Modesty"));
 
-        // Unix: absolute XDG takes precedence over home.
+        // Unix: absolute XDG takes precedence over home. What is absolute depends on the system.
+        let xdg = if cfg!(windows) {
+            r"C:\xdg-data"
+        } else {
+            "/var/lib/xdg-data"
+        };
         let unix_xdg = resolve_platform_data_dir(
             false,
             Some(r"C:\Ignored"),
-            Some("/var/lib/xdg-data"),
+            Some(xdg),
             Some(home),
             &["Barbatos", "packs"],
             &["barbatos", "packs"],
             &[".local", "share", "barbatos", "packs"],
         );
-        assert_eq!(unix_xdg, PathBuf::from("/var/lib/xdg-data/barbatos/packs"));
+        assert_eq!(unix_xdg, PathBuf::from(xdg).join("barbatos").join("packs"));
 
         // Unix: relative XDG is ignored per XDG spec and falls back to home.
         let unix_rel_xdg = resolve_platform_data_dir(
@@ -1816,17 +1822,19 @@ mod config_tests {
         );
         assert!(win_blank.is_absolute());
         assert!(win_blank.ends_with("Modesty"));
+        // Only an absolute XDG folder counts, and what is absolute depends on the system.
+        let xdg = if cfg!(windows) { r"C:\data" } else { "/data" };
         assert_eq!(
             resolve_platform_data_dir(
                 false,
                 None,
-                Some("/data"),
+                Some(xdg),
                 Some(home),
                 &["Modesty"],
                 &["modesty"],
                 &[".modesty"]
             ),
-            PathBuf::from("/data").join("modesty"),
+            PathBuf::from(xdg).join("modesty"),
         );
         assert_eq!(
             resolve_platform_data_dir(

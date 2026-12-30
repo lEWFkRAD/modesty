@@ -289,7 +289,9 @@ pub fn result_of(
             Some(_) if pipe_end + 1 == parts.len() && !cut_off => Some(false),
             // PowerShell reports the program and not the filter after it, so there a pipe hides
             // nothing and no status is noted.
-            None if cfg!(windows) => failed_or_unknown().or(Some(ok)),
+            None if cfg!(windows) && pipe_end + 1 == parts.len() => {
+                failed_or_unknown().or(Some(ok))
+            }
             _ => failed_or_unknown(),
         };
     }
@@ -447,7 +449,12 @@ mod tests {
             ("cargo test | tail -5", true, note(0), Some(true)),
             ("cargo test | tail -5", true, note(101), Some(false)),
             ("cargo test | grep warning", false, note(0), Some(true)),
-            ("cargo test | tail -5", true, "ok".into(), None),
+            (
+                "cargo test | tail -5",
+                true,
+                "ok".into(),
+                cfg!(windows).then_some(true),
+            ),
             // `head` cuts the check off, so a failure may be its doing. A pass is a pass.
             ("cargo test | head -5", true, note(101), None),
             ("cargo test | head -5", true, note(0), Some(true)),

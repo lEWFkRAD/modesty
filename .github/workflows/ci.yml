@@ -104,7 +104,9 @@ jobs:
           .\target\release\modesty.exe --version
           .\target\release\modesty.exe personas
 
+      # upload-artifact only runs on github.com, not on Gitea.
       - name: Upload Windows binary artifact
+        if: github.server_url == 'https://github.com'
         uses: actions/upload-artifact@v7
         with:
           name: modesty-windows-x64
@@ -127,6 +129,7 @@ jobs:
           node-version: "20"
 
       - name: Check native desktop renderer, widget, and tests
+        shell: bash # PowerShell does not expand *.test.mjs
         run: |
           node desktop/check.mjs
           node --test desktop/tests/*.test.mjs

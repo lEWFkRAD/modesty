@@ -528,9 +528,20 @@ pub fn verify_run(ev: &RunEvidence) -> Result<(), Vec<String>> {
     }
 }
 
-#[cfg(unix)]
+/// Unix mode bits. Elsewhere only "read-only or not" exists.
+fn permission_bits(meta: &std::fs::Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o777
+    }
+    #[cfg(not(unix))]
+    {
+        u32::from(meta.permissions().readonly())
+    }
+}
+
 pub fn snapshot_dir(dir: &std::path::Path) -> (BTreeMap<String, String>, BTreeMap<String, u32>) {
-    use std::os::unix::fs::PermissionsExt;
     let mut contents = BTreeMap::new();
     let mut perms = BTreeMap::new();
     if let Ok(entries) = std::fs::read_dir(dir) {
@@ -542,7 +553,7 @@ pub fn snapshot_dir(dir: &std::path::Path) -> (BTreeMap<String, String>, BTreeMa
                     contents.insert(rel.clone(), String::from_utf8_lossy(&bytes).into_owned());
                 }
                 if let Ok(m) = e.metadata() {
-                    perms.insert(rel, m.permissions().mode() & 0o777);
+                    perms.insert(rel, permission_bits(&m));
                 }
             }
         }

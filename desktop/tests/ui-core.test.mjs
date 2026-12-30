@@ -10,7 +10,8 @@ const DESKTOP = path.resolve(__dirname, '..');
 const REPO = path.resolve(DESKTOP, '..');
 
 function read(rel) {
-  return fs.readFileSync(path.join(DESKTOP, rel), 'utf8');
+  // Git may check files out with Windows line endings.
+  return fs.readFileSync(path.join(DESKTOP, rel), 'utf8').replaceAll('\r\n', '\n');
 }
 
 // MOD-786 Wave 5: styles.css is now an @import entry point; expand it in

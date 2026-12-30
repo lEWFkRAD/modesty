@@ -756,6 +756,13 @@ async fn a_new_goal_takes_the_steps_of_the_old_plan_off_the_list() {
     assert_eq!(w.steps().await[1].pos, 3, "a number is never used twice");
 }
 
+/// Fails until a file ok-* is there. In PowerShell `ls ok-*` finds nothing and still passes.
+const OK_FILES: &str = if cfg!(windows) {
+    "if (-not (Test-Path ok-*)) { exit 1 }"
+} else {
+    "ls ok-*"
+};
+
 #[tokio::test(flavor = "multi_thread")]
 async fn in_a_repository_every_helper_has_a_copy_and_the_owner_takes_the_result_over() {
     let both = Arc::new(Barrier::new(2));
@@ -792,16 +799,16 @@ async fn in_a_repository_every_helper_has_a_copy_and_the_owner_takes_the_result_
     sh(&shop, &["add", "-A"]);
     sh(&shop, &["commit", "-qm", "first"]);
 
-    w.begin("Two files", "ls ok-*", true).await;
+    w.begin("Two files", OK_FILES, true).await;
     assert!(!w.work().await.folder.starts_with(r"\\?\"));
     w.until(WorkState::Finished).await;
     for step in w.steps().await {
         assert_eq!((step.tries, step.files.len()), (1, 2), "{step:?}");
     }
-    w.until_seen(|s| s.turns == 2 && s.last.contains("ls ok-*"))
+    w.until_seen(|s| s.turns == 2 && s.last.contains(OK_FILES))
         .await;
     // Who plans and who checks know the command too, or they ask for something that can not pass it.
-    let knows = |s: &Seen| s.first.contains("ls ok-*");
+    let knows = |s: &Seen| s.first.contains(OK_FILES);
     assert_eq!(w.count(|s| s.plans() && knows(s)), 1);
     assert_eq!(w.count(|s| s.checks() && !knows(s)), 0);
     // Nothing happened in the folder of the owner so far, and no copy is left.

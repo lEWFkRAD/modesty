@@ -194,7 +194,7 @@ def gate_desktop(log: list[str], offline: bool = False) -> bool:
     if not _run([node, "desktop/check.mjs"], ROOT, log):
         return False
     test_files = sorted(
-        str(p.relative_to(ROOT)) for p in (ROOT / "desktop" / "tests").glob("*.test.mjs")
+        p.relative_to(ROOT).as_posix() for p in (ROOT / "desktop" / "tests").glob("*.test.mjs")
     )
     if not test_files:
         log.append("FAIL: no desktop test files found")

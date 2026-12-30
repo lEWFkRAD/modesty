@@ -1363,6 +1363,16 @@ fn read_target<'a>(name: &str, args: &'a Value) -> Option<&'a str> {
         .flatten()
 }
 
+/// A path from a tool call the way `canonicalize` wrote it into `file_path`: on Windows with
+/// `\\?\` in front.
+fn stored_path(path: &str) -> String {
+    if cfg!(windows) && !path.starts_with(r"\\") {
+        format!(r"\\?\{}", path.replace('/', r"\"))
+    } else {
+        path.to_string()
+    }
+}
+
 /// A tool call in plain words. `None` for calls that are not worth a line.
 fn describe_step(name: &str, args: &Value) -> Option<CraftStep> {
     let quoted = |keys: &[&str]| arg_str(args, keys).map(|q| clean_single_line(q, 60));
@@ -1539,7 +1549,8 @@ impl SessionStore {
                 if craft.built_from.len() >= CRAFT_MAX_SOURCES {
                     continue;
                 }
-                if let Some(path) = read_target(name, args) {
+                if let Some(path) = read_target(name, args).map(stored_path) {
+                    let path = path.as_str();
                     if file_path.as_deref() == Some(path) || !seen_sources.insert(path.to_string())
                     {
                         continue;
@@ -1610,10 +1621,13 @@ impl SessionStore {
                     {
                         continue;
                     }
-                    let read_it = turn_calls(conn, &session_id, mid)?
-                        .calls
-                        .iter()
-                        .any(|(name, args)| read_target(name, args) == Some(path));
+                    let read_it =
+                        turn_calls(conn, &session_id, mid)?
+                            .calls
+                            .iter()
+                            .any(|(name, args)| {
+                                read_target(name, args).map(stored_path).as_deref() == Some(path)
+                            });
                     if read_it {
                         craft.used_in.push(CraftUse {
                             asset_id,

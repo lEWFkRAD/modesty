@@ -185,6 +185,7 @@ mod tests {
         assert!(broken.contains("This recording does not check out"));
 
         // Neither a running re-check nor one that cannot read the file hides a broken seal.
+        #[cfg(unix)] // Windows does not delete an open file.
         std::fs::remove_file(tmp.path().join("audit.db")).unwrap();
         state.audit_check.request(&fx, Reply::Seal);
         assert!(screen(&mut state).contains("Seal Broken"));

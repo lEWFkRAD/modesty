@@ -1191,6 +1191,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(windows, ignore = "Windows keeps folders whose files are open")]
     async fn two_customers_provisioned_side_by_side_prove_hard_isolation_and_deprovision() {
         let tmp = tempfile::tempdir().unwrap();
         let mgr = ProHostManager::new(

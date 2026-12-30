@@ -13,6 +13,12 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
+# --repro-cmd goes through the system shell, and cmd.exe does not know single quotes.
+PYTHON = (
+    subprocess.list2cmdline([sys.executable])
+    if os.name == "nt"
+    else shlex.quote(sys.executable)
+)
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import triage_loop  # noqa: E402
@@ -116,7 +122,7 @@ class TriageLoopTests(unittest.TestCase):
 
     def test_packet_success_captures_evidence_and_head_sha(self) -> None:
         out_dir = self.tmp / "packet-ok"
-        cmd = f"{shlex.quote(sys.executable)} -c \"print('evidence-ok')\""
+        cmd = f"{PYTHON} -c \"print('evidence-ok')\""
         res = self.run_cli(
             [
                 "packet",
@@ -160,7 +166,7 @@ class TriageLoopTests(unittest.TestCase):
             "import sys; sys.stdout.write('x' * 5000); "
             "sys.stderr.write('err' * 500); sys.exit(7)"
         )
-        cmd = f"{shlex.quote(sys.executable)} -c \"{script}\""
+        cmd = f"{PYTHON} -c \"{script}\""
         res = self.run_cli(
             [
                 "packet",

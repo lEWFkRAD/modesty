@@ -4864,6 +4864,7 @@ mod other_work_tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "Unix paths and shell commands")]
     fn files_changed_in_the_terminal_are_known_by_full_path() {
         let changed = |args: serde_json::Value| {
             crate::runtime::other_work::changed_files("/w", "terminal", &args)
@@ -4992,6 +4993,7 @@ mod added_message_tests {
         text_completion, InMemoryTransport, ScriptedResponse,
     };
     use modesty_secrets::SecretVault;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
     use tokio::sync::mpsc::UnboundedReceiver;
 

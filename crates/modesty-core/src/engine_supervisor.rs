@@ -456,7 +456,9 @@ pub fn launch_spec_for_pack(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::hardware::tests::env_lock;
+    #[cfg(unix)]
     use modesty_secrets::SecretVault;
 
     #[test]

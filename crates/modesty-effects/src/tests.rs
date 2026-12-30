@@ -2036,10 +2036,14 @@ async fn shell_command_scrubs_secret_env_vars_and_policy_guards_sensitive_paths(
 
     // 2. build_shell_command strips secret env vars from child processes.
     std::env::set_var("MODESTY_GATEWAY_TOKEN", "top-secret-gateway-token-xyz");
-    let mut cmd =
-        crate::shell::build_shell_command("printf '%s' \"${MODESTY_GATEWAY_TOKEN:-CLEAN}\"");
+    let show = if cfg!(windows) {
+        "if ($env:MODESTY_GATEWAY_TOKEN) { $env:MODESTY_GATEWAY_TOKEN } else { 'CLEAN' }"
+    } else {
+        "printf '%s' \"${MODESTY_GATEWAY_TOKEN:-CLEAN}\""
+    };
+    let mut cmd = crate::shell::build_shell_command(show);
     let out = cmd.output().await.unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "CLEAN");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "CLEAN");
 }
 
 #[cfg(unix)]

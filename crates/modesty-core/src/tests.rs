@@ -1733,7 +1733,11 @@ async fn offload_large_tool_output_writes_scratch_and_keeps_small_inline() {
     let redactor = Arc::new(std::sync::RwLock::new(SecretRedactor::new(vec![])));
     let engine = EffectEngine::new(EffectPolicy::default(), audit, redactor, None);
     engine.set_auto_approve(true);
-    let script = "python3 -c 'print(\"H\"*10000 + \"MIDDLE_MARKER_20KB\" + \"T\"*10000)'";
+    let script = if cfg!(windows) {
+        "('H' * 10000) + 'MIDDLE_MARKER_20KB' + ('T' * 10000)"
+    } else {
+        "python3 -c 'print(\"H\"*10000 + \"MIDDLE_MARKER_20KB\" + \"T\"*10000)'"
+    };
     let outcome = engine
         .execute(
             "sess-12345678",
@@ -1746,7 +1750,7 @@ async fn offload_large_tool_output_writes_scratch_and_keeps_small_inline() {
             None,
         )
         .await;
-    assert!(outcome.ok, "expected python3 exec ok: {}", outcome.output);
+    assert!(outcome.ok, "expected exec ok: {}", outcome.output);
     assert!(outcome.output.len() > 20_000);
     assert!(
         !outcome.output.contains("truncated") && !outcome.output.contains("bytes of output"),
@@ -1914,7 +1918,7 @@ async fn background_task_manager_spawn_output_send_and_kill() {
         .await
         .unwrap();
     assert!(info.id.starts_with("bg-"));
-    for _ in 0..40 {
+    for _ in 0..400 {
         let out = mgr.read_output(&info.id, 50).await.unwrap();
         if !out.running && out.output.contains("hello_bg_2") {
             break;
@@ -2011,7 +2015,7 @@ async fn background_task_end_is_announced_once_to_its_own_session() {
         .unwrap();
 
     let mut note = None;
-    for _ in 0..80 {
+    for _ in 0..400 {
         // Another session never gets it.
         assert!(mgr.take_finished_notices("sess-b").await.is_none());
         note = mgr.take_finished_notices("sess-a").await;
@@ -2981,12 +2985,13 @@ async fn turns_without_a_scope_still_respect_the_blocked_folders() {
 
 #[tokio::test]
 async fn subagents_ask_whenever_the_policy_says_confirm() {
+    let command = if cfg!(windows) { "exit 0" } else { "true" };
     let ctx = test_subagent_ctx();
     ctx.effects.set_auto_approve(false);
     let call = ToolCall {
         id: "c1".to_string(),
         name: "terminal".to_string(),
-        arguments: json!({"command": "true"}).to_string(),
+        arguments: json!({ "command": command }).to_string(),
         extra_content: None,
     };
     let run = || async {

@@ -429,9 +429,11 @@ fn load_page(
 
 /// The attachment file a `file://` reference names, looked up by its own folder and name
 /// inside `<data_dir>/attachments`. The rest of the stored path is ignored, because a client
-/// can save any text as an image reference.
+/// can save any text as an image reference. On Windows the stored path has backslashes.
 fn attachment_file(data_dir: &Path, reference: &str) -> Option<PathBuf> {
-    let mut parts = reference.strip_prefix("file://")?.rsplit('/');
+    let mut parts = reference
+        .strip_prefix("file://")?
+        .rsplit(std::path::is_separator);
     let (name, folder) = (parts.next()?, parts.next()?);
     let (stem, ext) = name.split_once('.')?;
     let plain = |s: &str, extra: &str| {
@@ -947,6 +949,8 @@ mod tests {
             "file:///attachments/s1/page.html".into(),
             "file:///attachments/s1/..".into(),
             "/attachments/s1/ab12.png".into(),
+            r"file://C:\data\attachments\s1\..\..\secret.png".into(),
+            r"file://C:\data\attachments\s1\page.html".into(),
             "data:text/html;base64,PHNjcmlwdD4=".into(),
         ] {
             assert_eq!(read(&bad), None, "{bad}");

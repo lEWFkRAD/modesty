@@ -27,6 +27,13 @@ pub struct BlockedCommand {
     pub disguised: bool,
 }
 
+/// `command` with its own variables filled in, and what it holds in base64.
+pub(crate) fn other_readings(command: &str) -> Vec<String> {
+    let mut readings = vec![fill_in_variables(command)];
+    readings.extend(base64_texts(command));
+    readings
+}
+
 /// The first of `patterns` that `command`, started in the folder `cwd`, matches.
 pub(crate) fn find_blocked(
     command: &str,

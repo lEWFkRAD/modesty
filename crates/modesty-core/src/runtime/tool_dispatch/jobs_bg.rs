@@ -96,7 +96,7 @@ impl ModestyRuntime {
         if let Err(e) = self.check_path(scope, &cwd_str) {
             return self.effects.record_denied(session_id, &eff, &e.to_string());
         }
-        let decision = self.effects.evaluate(&eff);
+        let decision = self.effects.decide(session_id, &eff);
         match decision {
             EffectDecision::Deny => {
                 return self.effects.record_denied(
@@ -414,7 +414,7 @@ impl ModestyRuntime {
                     cwd: cwd.clone(),
                     timeout_secs: None,
                 };
-                let refused = policy.evaluate(&eff) == EffectDecision::Deny
+                let refused = self.effects.decide(session_id, &eff) == EffectDecision::Deny
                     || policy.blocked_unattended(command, cwd.as_deref()).is_some();
                 refused.then(|| {
                     self.effects.record_denied(

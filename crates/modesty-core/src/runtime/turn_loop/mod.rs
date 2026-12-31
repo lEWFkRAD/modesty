@@ -157,6 +157,7 @@ impl ModestyRuntime {
     async fn run_turn_inner(&self, mut params: TurnStartParams<'_>) -> Result<TurnTrace> {
         let (_turn_lock, _active_guard, cancel_rx) =
             self.acquire_session_turn(params.session_id).await;
+        self.effects.lift_refusals(params.session_id);
         let images_filtered = params.images.take().filter(|v| !v.is_empty());
         let user_msg = ChatMessage {
             role: "user".to_string(),

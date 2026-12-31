@@ -46,6 +46,8 @@ tool-calling loops. Every small read forces a full prompt re-submission and roun
   auto-approve says, and is refused where nobody can answer. For a folder delete the question
   lists the folders and their sizes (`delete_card.rs`), scratch folders in `/tmp` need no
   question, and wiping a home folder, a drive or a system folder stays `Deny`.
+- **A refused delete stays refused:** The folder is remembered per chat (`kept.rs`) until the user
+  writes again. Any other command that takes something from it is refused without a second question.
 - **`Confirm` always asks:** Auto-approve is a shortcut that sets file writes, shell commands and
   connector writes to `Auto`. Nothing overrides a decision afterwards, in the main turn, subagents,
   background tasks, peers or Telegram.

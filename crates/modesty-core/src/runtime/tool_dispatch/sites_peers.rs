@@ -303,7 +303,7 @@ impl ModestyRuntime {
         if let Err(e) = enforce_scope_for_effect(scope, &self.config.cwd, &eff) {
             return self.effects.record_denied(session_id, &eff, &e.to_string());
         }
-        let policy_decision = self.effects.evaluate(&eff);
+        let policy_decision = self.effects.decide(session_id, &eff);
         if matches!(policy_decision, EffectDecision::Deny) {
             return self
                 .effects

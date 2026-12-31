@@ -10,6 +10,7 @@ mod engine;
 pub mod evolve;
 mod folder_deletes;
 mod hooks;
+mod kept;
 mod policy;
 mod shell;
 mod slow_hint;

@@ -2255,3 +2255,60 @@ fn a_group_of_unreaped_processes_does_not_count_as_running() {
     child.wait().unwrap();
     assert!(gone, "a zombie counted as a running process");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_refused_delete_is_remembered_for_the_chat_until_the_user_writes() {
+    let engine = |policy: EffectPolicy| {
+        EffectEngine::new(
+            policy,
+            Arc::new(AuditLog::in_memory().unwrap()),
+            Arc::new(RwLock::new(
+                modesty_secrets::SecretRedactor::default_patterns(),
+            )),
+            None,
+        )
+    };
+    let exec = |command: &str| EffectRequest::ExecCommand {
+        command: command.into(),
+        cwd: Some("/srv/work".into()),
+        timeout_secs: None,
+    };
+    let policy = EffectPolicy {
+        exec_command: EffectDecision::Auto,
+        allowed_workspaces: Vec::new(),
+        deny_command_patterns: Vec::new(),
+        confirm_command_patterns: vec!["rm -rf /".into()],
+        ..EffectPolicy::default()
+    };
+    let (folder, one_file) = (exec("rm -rf build"), exec("rm -f build/lib"));
+
+    let eng = engine(policy.clone());
+    assert_eq!(eng.decide("chat", &folder), EffectDecision::Confirm);
+    assert_eq!(eng.decide("chat", &one_file), EffectDecision::Auto);
+
+    // Refused where nobody can be asked: the main chat may still ask.
+    eng.record_denied("chat", &folder, "job step denied by Modesty effect policy");
+    assert_eq!(eng.decide("chat", &folder), EffectDecision::Confirm);
+
+    eng.record_denied("chat", &folder, "denied by user");
+    assert_eq!(eng.decide("chat", &folder), EffectDecision::Deny);
+    assert_eq!(eng.decide("chat", &one_file), EffectDecision::Deny);
+    assert_eq!(eng.decide("chat", &exec("rm -f a")), EffectDecision::Auto);
+    assert_eq!(eng.decide("other", &one_file), EffectDecision::Auto);
+    let told = eng.record_denied("chat", &one_file, "denied by Modesty effect policy");
+    assert!(told.output.contains("/srv/work/build"), "{}", told.output);
+
+    eng.lift_refusals("chat");
+    assert_eq!(eng.decide("chat", &folder), EffectDecision::Confirm);
+    assert_eq!(eng.decide("chat", &one_file), EffectDecision::Auto);
+
+    // Where a rule refuses folder deletes, it counts as a no as well.
+    let eng = engine(EffectPolicy {
+        deny_command_patterns: vec!["rm -rf /".into()],
+        confirm_command_patterns: Vec::new(),
+        ..policy
+    });
+    eng.record_denied("chat", &folder, "denied by Modesty effect policy");
+    assert_eq!(eng.decide("chat", &one_file), EffectDecision::Deny);
+}

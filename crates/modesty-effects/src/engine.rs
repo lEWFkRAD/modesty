@@ -6,6 +6,7 @@ use crate::delete_card;
 use crate::diff::{apply_unified_diff, write_file_atomic};
 use crate::folder_deletes::protected_path;
 use crate::hooks::{HookEngine, HookEvent, HookResult};
+use crate::kept::{refused_folders, taken_from, Kept};
 use crate::policy::{
     EffectDecision, EffectOutcome, EffectPolicy, EffectRequest, PendingApproval,
     DEFAULT_EXEC_TIMEOUT_SECS, MAX_EXEC_TIMEOUT_SECS,
@@ -20,6 +21,7 @@ use crate::web::{
 use crate::web_cache::{WebCache, WEB_CACHE_TTL_SECS};
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -99,6 +101,8 @@ pub struct EffectEngine {
     redactor: Arc<RwLock<modesty_secrets::SecretRedactor>>,
     backup_root: Option<PathBuf>,
     pending: Mutex<Vec<PendingApproval>>,
+    /// Per chat, the folders whose deletion was refused since the user last wrote.
+    kept: Mutex<HashMap<String, Vec<Kept>>>,
     search_keys: RwLock<SearchApiKeys>,
     web_off: AtomicBool,
     web_cache: Arc<WebCache>,
@@ -129,6 +133,7 @@ impl EffectEngine {
             redactor,
             backup_root,
             pending: Mutex::new(Vec::new()),
+            kept: Mutex::default(),
             search_keys: RwLock::new(SearchApiKeys::default()),
             web_off: AtomicBool::new(false),
             web_cache,
@@ -209,6 +214,63 @@ impl EffectEngine {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .evaluate(req)
+    }
+
+    /// [`Self::evaluate`] for a chat: what the user just refused to delete is refused again,
+    /// also when it is tried another way and without another question.
+    pub fn decide(&self, session_id: &str, req: &EffectRequest) -> EffectDecision {
+        if self.kept_folder(session_id, req).is_some() {
+            return EffectDecision::Deny;
+        }
+        self.evaluate(req)
+    }
+
+    /// The user wrote something, which can make a refused delete right again.
+    pub fn lift_refusals(&self, session_id: &str) {
+        self.kept
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
+    }
+
+    /// The refused folder that `req` would take something from.
+    fn kept_folder(&self, session_id: &str, req: &EffectRequest) -> Option<String> {
+        let kept = self
+            .kept
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .cloned()?;
+        taken_from(req, &kept).map(|k| k.folder.clone())
+    }
+
+    /// Remember the folders of a delete that the user or a deny rule refused. A command that
+    /// only has to be asked about elsewhere is not refused yet.
+    fn remember_refusal(&self, session_id: &str, req: &EffectRequest, reason: &str) {
+        let EffectRequest::ExecCommand { command, cwd, .. } = req else {
+            return;
+        };
+        let by_rule = || {
+            is_policy_denial(reason)
+                && self
+                    .policy()
+                    .blocked_command(command, cwd.as_deref())
+                    .is_some()
+        };
+        if reason != DENIED_BY_USER && !by_rule() {
+            return;
+        }
+        let refused = refused_folders(req);
+        if refused.is_empty() {
+            return;
+        }
+        let mut all = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = all.entry(session_id.to_string()).or_default();
+        for one in refused {
+            if !kept.contains(&one) {
+                kept.push(one);
+            }
+        }
     }
 
     pub fn queue_approval(&self, session_id: &str, req: EffectRequest) -> PendingApproval {
@@ -730,7 +792,13 @@ impl EffectEngine {
         decision_label: &str,
         heartbeat_tx: Option<UnboundedSender<EffectHeartbeat>>,
     ) -> EffectOutcome {
-        if self.evaluate(req) == EffectDecision::Deny {
+        // What the user approved just now is what they want, whatever they refused before.
+        let decision = if decision_label == "approved" {
+            self.evaluate(req)
+        } else {
+            self.decide(session_id, req)
+        };
+        if decision == EffectDecision::Deny {
             return self
                 .record_denied_async(session_id, req, "denied by hard-deny policy")
                 .await;
@@ -1241,7 +1309,8 @@ impl EffectEngine {
         req: &EffectRequest,
         reason: &str,
     ) -> EffectOutcome {
-        let (stored, shown) = self.denial_texts(req, reason);
+        let (stored, shown) = self.denial_texts(session_id, req, reason);
+        self.remember_refusal(session_id, req, reason);
         let audit_id = self.audit_redacted(session_id, req, "denied", false, &stored);
         EffectOutcome {
             ok: false,
@@ -1258,7 +1327,8 @@ impl EffectEngine {
         req: &EffectRequest,
         reason: &str,
     ) -> EffectOutcome {
-        let (stored, shown) = self.denial_texts(req, reason);
+        let (stored, shown) = self.denial_texts(session_id, req, reason);
+        self.remember_refusal(session_id, req, reason);
         let audit_id = self
             .audit_redacted_async(session_id, req, "denied", false, &stored)
             .await;
@@ -1271,10 +1341,22 @@ impl EffectEngine {
     }
 
     /// The reason kept in the audit log, and the text the model gets to see.
-    fn denial_texts(&self, req: &EffectRequest, reason: &str) -> (String, String) {
+    fn denial_texts(
+        &self,
+        session_id: &str,
+        req: &EffectRequest,
+        reason: &str,
+    ) -> (String, String) {
         let reason = self.redact(reason);
         if !is_policy_denial(&reason) {
             return (reason.clone(), reason);
+        }
+        if let Some(folder) = self.kept_folder(session_id, req) {
+            let stored = format!("{reason} (a detour: deleting `{folder}` was refused)");
+            return (
+                self.redact(&stored),
+                self.redact(&kept_hint(&reason, &folder)),
+            );
         }
         let policy = self.policy.read().unwrap_or_else(|e| e.into_inner());
         let (blocked, ask_first, wipes) = match req {
@@ -1390,6 +1472,15 @@ fn diagnose_edit_mismatch(text: &str, old_str: &str, path_label: &str) -> String
             hints.join(", ")
         )
     }
+}
+
+/// The reason when the user taps no.
+const DENIED_BY_USER: &str = "denied by user";
+
+fn kept_hint(reason: &str, folder: &str) -> String {
+    format!(
+        "{reason}\n[Hint: deleting `{folder}` was refused a moment ago, and this would take something from it, so it did not run. That goes for every way to do it, such as single files, moving it, a script, another tool or a subagent, until the user writes again. Do not try again and do not ask again. Say in a sentence what is still there and go on without it.]"
+    )
 }
 
 fn is_policy_denial(reason: &str) -> bool {

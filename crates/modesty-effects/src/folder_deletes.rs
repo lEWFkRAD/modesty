@@ -93,6 +93,8 @@ pub(crate) fn folder_deletes(
 ) -> Vec<FolderDelete> {
     let mut search = Search {
         protected: expand_home(protected),
+        everything: false,
+        prints_only: false,
         listed: None,
         folder: cwd.map(expand_home),
         loops: HashMap::new(),
@@ -109,8 +111,97 @@ pub(crate) fn folder_deletes(
     search.found
 }
 
+/// Everything that `command`, started in the folder `cwd`, deletes, empties or moves away:
+/// single files and scratch folders too.
+pub(crate) fn removals(command: &str, cwd: Option<&str>) -> Vec<FolderDelete> {
+    let mut search = Search {
+        protected: "/".into(),
+        everything: true,
+        prints_only: !feeds_a_shell(command),
+        // What it lists is for the caller to judge.
+        listed: Some(true),
+        folder: cwd.map(expand_home),
+        loops: HashMap::new(),
+        host: None,
+        found: Vec::new(),
+    };
+    search.text(command, 0);
+    if REMOVING_CALLS.iter().any(|call| command.contains(call)) {
+        search.note("$", What::Folder);
+    }
+    search.found
+}
+
+/// True for `... | sh`, also with a path or `sudo` in front of the shell.
+fn feeds_a_shell(command: &str) -> bool {
+    command.split('|').skip(1).any(|part| {
+        part.split_whitespace()
+            .take(3)
+            .any(|word| matches!(program(word), "sh" | "bash" | "zsh" | "dash" | "xargs"))
+    })
+}
+
+/// The words of each command in `text`, also of those inside `bash -c '...'`.
+pub(crate) fn shell_commands(text: &str) -> Vec<Vec<String>> {
+    fn collect(text: &str, depth: usize, found: &mut Vec<Vec<String>>) {
+        for piece in split(text) {
+            let Piece::Command(words) = piece else {
+                continue;
+            };
+            let is_shell = |w: &String| matches!(program(w), "bash" | "sh" | "zsh" | "dash");
+            if depth < MAX_DEPTH && words.iter().any(is_shell) {
+                for word in words.iter().filter(|w| w.contains(char::is_whitespace)) {
+                    collect(word, depth + 1, found);
+                }
+            }
+            found.push(words);
+        }
+    }
+    let mut found = Vec::new();
+    collect(text, 0, &mut found);
+    found
+}
+
+/// Programs that take away what they are given.
+const REMOVERS: [&str; 9] = [
+    "rm",
+    "rmdir",
+    "unlink",
+    "shred",
+    "truncate",
+    "trash",
+    "trash-put",
+    "gio",
+    "mv",
+];
+
+/// The same in Python, Node, Perl and Ruby.
+const REMOVING_CALLS: [&str; 17] = [
+    "rmtree(",
+    "os.remove(",
+    "os.unlink(",
+    "os.rmdir(",
+    "os.removedirs(",
+    ".unlink(",
+    "shutil.move(",
+    "os.rename(",
+    "os.replace(",
+    ".rename(",
+    "send2trash(",
+    "rmSync(",
+    "fs.rm(",
+    "unlinkSync(",
+    "rmdirSync(",
+    "renameSync(",
+    "File.delete(",
+];
+
 struct Search {
     protected: String,
+    /// Look for all that is taken away, not only for whole folders.
+    everything: bool,
+    /// What `echo` prints stays text: nothing in the command hands it to a shell.
+    prints_only: bool,
     /// Whether one of the full paths in the command is protected, or `None` when it has none.
     /// Used when it deletes what another part of it lists, as in `find /srv | xargs rm -r`.
     listed: Option<bool>,
@@ -156,7 +247,11 @@ impl Search {
             self.folder = Some(expand_home("~"));
             self.host = ssh_host(args);
         }
-        for inner in words.iter().filter(|w| holds_command(first, w)) {
+        let is_printed = self.prints_only && matches!(program(first), "echo" | "printf");
+        for inner in words
+            .iter()
+            .filter(|w| !is_printed && holds_command(first, w))
+        {
             if depth < MAX_DEPTH {
                 let folder = self.folder.clone();
                 self.text(inner, depth + 1);
@@ -186,6 +281,9 @@ impl Search {
 
     /// Note what one plain command deletes.
     fn delete(&mut self, words: &[String]) {
+        if self.everything {
+            self.take_away(words);
+        }
         let Some(at) = words
             .iter()
             .position(|w| matches!(program(w), "find" | "rm"))
@@ -205,6 +303,68 @@ impl Search {
             self.note("$", What::Folder);
         }
         for word in args.iter().filter(|w| !w.starts_with('-')) {
+            self.note(word, What::Folder);
+        }
+    }
+
+    /// Note what one plain command takes away without deleting a whole folder.
+    fn take_away(&mut self, words: &[String]) {
+        let Some(at) = words.iter().position(|w| {
+            REMOVERS.contains(&program(w))
+                || matches!(program(w), "git" | "cargo" | "rsync" | "tar")
+        }) else {
+            return;
+        };
+        let args = &words[at + 1..];
+        let has = |word: &str| args.iter().any(|a| a == word);
+        let value_of = |option: &str| {
+            args.windows(2)
+                .find(|pair| pair[0] == option)
+                .map(|pair| pair[1].clone())
+        };
+        let mut named: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+        match program(&words[at]) {
+            "git" => {
+                let is_removal =
+                    has("rm") || has("clean") || (has("worktree") && has("remove")) || has("mv");
+                if !is_removal {
+                    return;
+                }
+                if has("clean") {
+                    let folder = value_of("-C").unwrap_or_else(|| ".".into());
+                    self.note(&folder, What::Folder);
+                }
+            }
+            "cargo" => {
+                if has("clean") {
+                    let folder = value_of("--target-dir").unwrap_or_else(|| {
+                        let project = value_of("--manifest-path").unwrap_or_default();
+                        format!("{}target", project.trim_end_matches("Cargo.toml"))
+                    });
+                    self.note(&folder, What::Folder);
+                }
+                return;
+            }
+            "rsync" | "tar" => {
+                let takes = |a: &String| a.starts_with("--delete") || a.starts_with("--remove-");
+                if !args.iter().any(takes) {
+                    return;
+                }
+            }
+            "gio" if !has("trash") && !has("remove") => return,
+            // Moving something into a folder takes nothing from it.
+            "mv" if !args
+                .iter()
+                .any(|a| a.starts_with("-t") || a.starts_with("--target")) =>
+            {
+                named.pop();
+            }
+            _ => {}
+        }
+        if words[..at].iter().any(|w| program(w) == "xargs") {
+            self.note("$", What::Folder);
+        }
+        for word in named {
             self.note(word, What::Folder);
         }
     }
@@ -229,7 +389,10 @@ impl Search {
                     .take_while(|w| !matches!(&***w, ";" | "+"))
                     .cloned()
                     .collect();
-                if run.iter().any(|w| program(w) == "rm") {
+                let removes = |w: &String| {
+                    program(w) == "rm" || (self.everything && REMOVERS.contains(&program(w)))
+                };
+                if run.iter().any(removes) {
                     runs_rm = true;
                     runs_rm_recursively |= deletes_recursively(&run);
                 }
@@ -244,7 +407,8 @@ impl Search {
                 || t == "-empty"
         });
         let deletes_files = runs_rm || tests.iter().any(|t| t == "-delete");
-        if !runs_rm_recursively && (!deletes_files || picks_by_name) {
+        let is_enough = deletes_files && (self.everything || !picks_by_name);
+        if !runs_rm_recursively && !is_enough {
             return;
         }
         let names: Vec<String> = tests
@@ -357,7 +521,7 @@ impl Search {
             }
             let path = normalize_lexical(Path::new(&path));
             let text = path.to_string_lossy();
-            if !is_scratch(&path) && text.starts_with(&self.protected) {
+            if (self.everything || !is_scratch(&path)) && text.starts_with(&self.protected) {
                 found.push(if path_is_unclear(&value) {
                     What::Unclear(value)
                 } else {

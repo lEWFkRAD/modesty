@@ -206,7 +206,7 @@ pub(crate) async fn subagent_effect_dispatch(
             .record_denied(&ctx.parent_session_id, &eff, &e.to_string());
         return (false, format!("DENIED: {}", out.output));
     }
-    let decision = ctx.effects.evaluate(&eff);
+    let decision = ctx.effects.decide(&ctx.parent_session_id, &eff);
     match decision {
         EffectDecision::Auto => {
             let tctx = build_tool_ctx(ctx);

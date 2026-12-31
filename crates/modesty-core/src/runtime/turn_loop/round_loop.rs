@@ -536,6 +536,7 @@ impl<'a> TurnRunner<'a> {
             self.save_shown_draft().await?;
             // As in a new turn: what the user says can make an earlier call right again.
             self.c.loop_guard = ToolLoopGuard::default();
+            self.rt.effects.lift_refusals(self.sid);
             let mut msg = user_message(added.text);
             msg.images = added.images;
             self.persist(&msg).await?;

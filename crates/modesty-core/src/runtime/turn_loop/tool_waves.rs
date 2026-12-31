@@ -246,7 +246,7 @@ async fn execute_tool_call(
     if let Some(gated) = check_cua_risk_gate(env, &tc, &wire_name, &eff, &args).await {
         return gated;
     }
-    let decision = rt.effects.evaluate(&eff);
+    let decision = rt.effects.decide(sid, &eff);
     match decision {
         EffectDecision::Auto => {
             run_auto_effect(env, tc, wire_name, eff, &args, target_path.as_deref()).await

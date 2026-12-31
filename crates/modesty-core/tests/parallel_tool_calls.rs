@@ -513,3 +513,85 @@ async fn a_folder_is_deleted_only_after_a_yes() {
         assert_eq!(told.contains("nothing was deleted"), !yes, "{told}");
     }
 }
+
+/// After a no the files stay, whatever the model tries next, until the user writes again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_no_holds_against_every_other_way_until_the_user_writes() {
+    let calls = |commands: &[&str]| {
+        let calls: Vec<_> = commands
+            .iter()
+            .enumerate()
+            .map(|(i, command)| {
+                json!({"index": i, "id": format!("c{i}-{}", command.len()), "function": {
+                    "name": "terminal", "arguments": json!({"command": command}).to_string()}})
+            })
+            .collect();
+        [
+            sse_chunk(&json!({"choices":[{"delta":{"tool_calls":calls}}]})),
+            sse_chunk(&json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})),
+            "data: [DONE]\n\n".to_string(),
+        ]
+        .concat()
+    };
+    let says = |text: &str| {
+        [
+            sse_chunk(&json!({"choices":[{"delta":{"content":text}}]})),
+            sse_chunk(&json!({"choices":[{"delta":{},"finish_reason":"stop"}]})),
+            "data: [DONE]\n\n".to_string(),
+        ]
+        .concat()
+    };
+    let ws = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let build = ws.path().join("build");
+    std::fs::create_dir(&build).unwrap();
+    std::fs::write(build.join("lib"), "x").unwrap();
+    let (base_url, sent) = spawn_mock_sse_server(vec![
+        calls(&["rm -rf build"]),
+        calls(&["rm -f build/lib"]),
+        calls(&["rm -r build"]),
+        says("The build folder is still there."),
+        calls(&["rm -f build/lib"]),
+        says("Done."),
+        // Modesty asks once more after a change that nothing has checked.
+        says("Done."),
+    ])
+    .await;
+    let rt = build_test_runtime(
+        base_url,
+        ws.path(),
+        data.path(),
+        "gpt-local-test",
+        "off",
+        true,
+    );
+    let mut policy = rt.effects.policy();
+    policy.deny_command_patterns.retain(|p| p != "rm -rf /");
+    policy.confirm_command_patterns = vec!["rm -rf /".into()];
+    rt.effects.set_policy(policy);
+
+    let sid = rt.sessions.create_session("keep").await.unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    rt.run_turn(&sid, "clean up", tx.clone()).await.unwrap();
+    let asked = rt.effects.list_pending();
+    rt.decide_and_continue(&asked[0].id, false, tx.clone())
+        .await
+        .unwrap();
+    assert!(build.join("lib").exists(), "taken away after a no");
+    assert!(rt.effects.list_pending().is_empty(), "asked a second time");
+    {
+        let sent = sent.lock().unwrap();
+        let told = sent[3]["messages"].to_string();
+        assert_eq!(
+            told.matches("was refused a moment ago").count(),
+            2,
+            "{told}"
+        );
+    }
+
+    rt.run_turn(&sid, "I changed my mind, delete build/lib", tx)
+        .await
+        .unwrap();
+    assert!(!build.join("lib").exists(), "the user asked for it");
+}

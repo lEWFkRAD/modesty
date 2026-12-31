@@ -4,11 +4,11 @@ use super::fast_paths::{
 };
 use super::message::{assistant_message, harness_note, tool_message, user_message};
 use super::policy::{
-    adaptive_reasoning_budget_cap, command_exercises_mutated_path, effective_compact_target,
-    effective_compact_threshold, format_turn_resource_meter, full_window_message_budget,
-    overflow_compact_target, reasoning_drop_target, shell_changed_paths,
-    should_emit_tir_bypass_nudge, tir_cap_reached, tir_read_advice, TurnVerifyTracker,
-    VerifyStateUpdate, METER_LAST_ROUNDS,
+    adaptive_reasoning_budget_cap, claims_unbacked_verification, command_exercises_mutated_path,
+    effective_compact_target, effective_compact_threshold, format_turn_resource_meter,
+    full_window_message_budget, overflow_compact_target, reasoning_drop_target,
+    shell_changed_paths, should_emit_tir_bypass_nudge, tir_cap_reached, tir_read_advice,
+    TurnVerifyTracker, VerifyStateUpdate, METER_LAST_ROUNDS,
 };
 use super::tool_waves::{
     self, execute_wave_call, PendingApprovalPaths, ToolCallEnv, ToolExecResult,
@@ -178,8 +178,26 @@ pub(super) struct TurnRunner<'a> {
     pub(super) persisted_max_msg_id: Option<i64>,
     pub(super) active_user_msg_idx: Option<usize>,
     pub(super) unpersisted_draft_indices: Vec<Option<usize>>,
+    /// The answer that waits for a check, see [`TurnRunner::hold_draft`].
+    pub(super) shown_draft: Option<ShownDraft>,
     /// This turn's record for the user's other chats.
     pub(super) activity: Option<TurnActivity>,
+}
+/// An answer the user has already read, while a check asks the model for one more pass.
+pub(super) struct ShownDraft {
+    message: ChatMessage,
+    /// The changes this turn had made when it was written.
+    mutations: usize,
+    /// Its first entry in `unpersisted_draft_indices`.
+    first_index: usize,
+}
+/// Tells the model what becomes of the answer it has just given.
+fn draft_note(claims: bool) -> &'static str {
+    if claims {
+        "[Harness note: your reply above is not saved. Write the complete corrected answer, not only the correction.]"
+    } else {
+        "[Harness note: the user has your reply above and keeps it, so add only what is new. After any further change, or to correct it, write the complete answer again: it then replaces that reply.]"
+    }
 }
 impl<'a> TurnRunner<'a> {
     fn reason(&self, text: String) {
@@ -198,6 +216,60 @@ impl<'a> TurnRunner<'a> {
             .await?;
         self.persisted_max_msg_id = Some(id);
         Ok(())
+    }
+    /// Keep `answer` back for one more pass. The user has read it, but it is only saved when that
+    /// pass adds a remark to it: a full new answer, or another change, puts it out of date. An
+    /// answer that `claims` what was not checked is never saved.
+    fn hold_draft(&mut self, answer: ChatMessage, claims: bool) {
+        let mut first_index = self.unpersisted_draft_indices.len();
+        let earlier = self.shown_draft.as_ref().map(|d| d.first_index);
+        let mut message = answer.clone();
+        if self.join_shown_draft(&mut message) {
+            first_index = earlier.unwrap_or(first_index);
+        }
+        self.msgs.push(answer);
+        self.unpersisted_draft_indices
+            .push(Some(self.msgs.len() - 1));
+        self.shown_draft = (!claims).then_some(ShownDraft {
+            message,
+            mutations: self.tracker.mutations,
+            first_index,
+        });
+    }
+    /// Put the answer that waited in front of `reply`, when `reply` is only a remark on it.
+    fn join_shown_draft(&mut self, reply: &mut ChatMessage) -> bool {
+        let Some(draft) = self.shown_draft.take() else {
+            return false;
+        };
+        let length = |m: &ChatMessage| m.content.trim().chars().count();
+        if draft.mutations != self.tracker.mutations || length(reply) * 2 >= length(&draft.message)
+        {
+            return false;
+        }
+        reply.content = format!("{}\n\n{}", draft.message.content.trim_end(), reply.content);
+        if let Some(mut hops) = draft.message.tir_hops {
+            hops.extend(reply.tir_hops.take().unwrap_or_default());
+            reply.tir_hops = Some(hops);
+        }
+        true
+    }
+    /// Save the answer that waited as it is: no other one follows it.
+    pub(super) async fn save_shown_draft(&mut self) -> Result<()> {
+        if let Some(draft) = self.shown_draft.take() {
+            self.persist(&draft.message).await?;
+            for index in &mut self.unpersisted_draft_indices[draft.first_index..] {
+                *index = None;
+            }
+        }
+        Ok(())
+    }
+    /// Send text that was held back in one piece. Piece by piece it would be hundreds of events
+    /// at once, more than the queue to the app takes.
+    fn send_held_back(&self, pieces: &[String]) {
+        let text = pieces.concat();
+        if !text.is_empty() {
+            let _ = self.tx.send(StreamEvent::ContentDelta { text });
+        }
     }
     /// End of the finished turns whose reasoning is still in `msgs`. Zero for models that never
     /// get old reasoning (see `ModelProfile::renders_past_reasoning`).
@@ -461,6 +533,7 @@ impl<'a> TurnRunner<'a> {
     /// message never comes between a call and its result.
     pub(super) async fn read_added_messages(&mut self) -> Result<()> {
         for added in self.rt.session_turn_control(self.sid).added.take() {
+            self.save_shown_draft().await?;
             // As in a new turn: what the user says can make an earlier call right again.
             self.c.loop_guard = ToolLoopGuard::default();
             let mut msg = user_message(added.text);
@@ -742,9 +815,7 @@ impl<'a> TurnRunner<'a> {
                     });
                     if echo {
                     } else if !self.firewall {
-                        for text in buffered {
-                            let _ = self.tx.send(StreamEvent::ContentDelta { text });
-                        }
+                        self.send_held_back(&buffered);
                     } else if c.tool_calls.is_empty() && !c.content.trim().is_empty() {
                         let (cleaned, note) = crate::senses::firewall::scrub(&c.content);
                         if let Some(cleaned) = cleaned {
@@ -765,14 +836,10 @@ impl<'a> TurnRunner<'a> {
                                     "",
                                 );
                             }
-                            for d in buffered {
-                                let _ = self.tx.send(StreamEvent::ContentDelta { text: d });
-                            }
+                            self.send_held_back(&buffered);
                         }
                     } else {
-                        for d in buffered {
-                            let _ = self.tx.send(StreamEvent::ContentDelta { text: d });
-                        }
+                        self.send_held_back(&buffered);
                     }
                     return Ok(Some(c));
                 }
@@ -1115,6 +1182,7 @@ impl<'a> TurnRunner<'a> {
             "[Modesty: the model stopped without producing a reply or tool call after automatic retries. Send a follow-up to continue.]"
         }
         .to_string();
+        self.save_shown_draft().await?;
         self.c.final_content = fallback.clone();
         let _ = self.tx.send(StreamEvent::ContentDelta {
             text: fallback.clone(),
@@ -1191,23 +1259,25 @@ impl<'a> TurnRunner<'a> {
                 self.reason(format!(
                     "\n[Harness: double-checking work before finalizing ({tag})]\n"
                 ));
-                self.msgs.push(assistant);
-                self.unpersisted_draft_indices
-                    .push(Some(self.msgs.len() - 1));
-                self.c.tir_nudge = Some(nudge);
+                let claims = matches!(tag, "unbacked_verify_claim" | "accounting_uncomputed_math")
+                    || claims_unbacked_verification(&assistant.content.to_ascii_lowercase());
+                self.hold_draft(assistant, claims);
+                self.c.tir_nudge = Some(format!("{nudge}\n{}", draft_note(claims)));
                 return Ok(FinalTextAction::Continue);
             }
             if !self.minimal_mode && self.run_completeness_critic(&failed, round).await? {
-                self.msgs.push(assistant);
-                self.unpersisted_draft_indices
-                    .push(Some(self.msgs.len() - 1));
-                self.c.tir_nudge = Some(
-                    "[Harness completeness check: review every part of the user's request, any tool errors, and modified files. Fill any missed requirement or clearly disclose what remains open before concluding.]".to_string(),
-                );
+                self.hold_draft(assistant, false);
+                self.c.tir_nudge = Some(format!(
+                    "[Harness completeness check: review every part of the user's request, any tool errors, and modified files. Fill any missed requirement or clearly disclose what remains open before concluding.]\n{}",
+                    draft_note(false)
+                ));
                 return Ok(FinalTextAction::Continue);
             }
         }
         let mut assistant = assistant;
+        if self.join_shown_draft(&mut assistant) {
+            self.c.final_content = assistant.content.clone();
+        }
         if !self.c.cancelled && !self.c.final_content.trim().is_empty() {
             if let Some(notice) = self.tracker.final_unverified_notice(
                 &self.profile,

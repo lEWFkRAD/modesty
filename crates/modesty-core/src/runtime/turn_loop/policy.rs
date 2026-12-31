@@ -206,6 +206,8 @@ pub(crate) enum VerifyStateUpdate {
 #[derive(Debug, Default)]
 pub(crate) struct TurnVerifyTracker {
     pub mutated_paths: Vec<String>,
+    /// How many changes this turn made, also those that were checked since.
+    pub mutations: usize,
     pub mutations_since_verify: usize,
     pub last_verify_failed: bool,
     pub created_deliverables: Vec<String>,
@@ -217,6 +219,7 @@ pub(crate) struct TurnVerifyTracker {
 }
 impl TurnVerifyTracker {
     pub fn record_mutation(&mut self, paths: &[String], is_write_file: bool) {
+        self.mutations = self.mutations.saturating_add(1);
         self.mutations_since_verify = self.mutations_since_verify.saturating_add(1);
         self.last_verify_failed = false;
         for p in paths {
@@ -566,7 +569,7 @@ pub(crate) fn looks_like_uncomputed_accounting_totals(raw: &str, lower: &str) ->
 }
 /// Files that `command` changes, or a `shell:` entry for a change whose target is not known.
 pub(crate) fn shell_changed_paths(command: &str) -> Vec<String> {
-    changed_paths_in(&split_shell_segments(command))
+    changed_paths_in(&split_shell_segments(&without_heredoc_text(command)))
 }
 /// The files that `command` changes when it starts in `dir`, each with its folder. A path is left
 /// out when it is not certain which file it means: a wrong name is worse here than a missing one.
@@ -604,7 +607,7 @@ pub(crate) fn shell_changed_files(command: &str, dir: &Path) -> Vec<PathBuf> {
 }
 /// [`shell_changed_paths`], but only for what runs after the last check in `command`.
 pub(crate) fn shell_changed_after_check(command: &str) -> Vec<String> {
-    let segments = split_shell_segments(command);
+    let segments = split_shell_segments(&without_heredoc_text(command));
     let after = segments
         .iter()
         .rposition(|seg| is_verification_command(seg))
@@ -681,12 +684,48 @@ pub(crate) fn is_likely_mutating_shell_cmd(command: &str) -> bool {
     if lower.is_empty() || is_verification_command(&lower) {
         return false;
     }
-    for seg in split_shell_segments(command) {
+    for seg in split_shell_segments(&without_heredoc_text(command)) {
         if segment_is_likely_mutating(&seg) {
             return true;
         }
     }
     false
+}
+
+/// `command` without the text of its heredocs, unless a shell runs that text. For the rest it is
+/// data: the `>` in `python3 - <<'PY'` with `if len(line)>3:` compares, and writes no file `3:`.
+fn without_heredoc_text(command: &str) -> String {
+    let lines: Vec<&str> = command.lines().collect();
+    let mut kept = Vec::with_capacity(lines.len());
+    let mut next = 0;
+    while let Some(line) = lines.get(next) {
+        kept.push(*line);
+        next += 1;
+        if let Some(end) = heredoc_end(line) {
+            let is_end = |l: &&str| l.trim_start_matches('\t') == end;
+            // Without its last line it was no heredoc.
+            next += lines[next..].iter().position(is_end).map_or(0, |i| i + 1);
+        }
+    }
+    kept.join("\n")
+}
+
+/// The word that ends the heredoc which `line` starts. None when a shell reads the heredoc.
+fn heredoc_end(line: &str) -> Option<&str> {
+    let (before, after) = line.split_once("<<")?;
+    let is_quote = |c| matches!(c, '\'' | '"' | '\\');
+    let after = after.trim_start_matches('-').trim_start();
+    let word = after.trim_start_matches(is_quote);
+    let len = word.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+    let (end, rest) = word.split_at(len.unwrap_or(word.len()));
+    let reader = split_shell_segments(before).pop().unwrap_or_default();
+    let runs_it = |part: &str| {
+        let is_split = |c: char| c.is_whitespace() || matches!(c, '|' | ';' | '&' | '(' | ')');
+        part.split(is_split)
+            .filter_map(|w| w.rsplit('/').next())
+            .any(|w| matches!(w, "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "ssh"))
+    };
+    (!end.is_empty() && !runs_it(&reader) && !runs_it(rest)).then_some(end)
 }
 
 pub(super) fn split_shell_segments(command: &str) -> Vec<String> {

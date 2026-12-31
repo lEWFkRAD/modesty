@@ -59,6 +59,8 @@ mod turn_loop_transport_tests {
     pub(super) struct InMemoryTransport {
         pub(super) responses: StdMutex<VecDeque<ScriptedResponse>>,
         pub(super) recorded: StdMutex<Vec<ScriptedCall>>,
+        /// How many characters of a reply arrive at a time.
+        pub(super) delta_chars: usize,
         tir_mode: String,
     }
     impl InMemoryTransport {
@@ -69,6 +71,7 @@ mod turn_loop_transport_tests {
             Self {
                 responses: StdMutex::new(responses.into()),
                 recorded: StdMutex::new(Vec::new()),
+                delta_chars: usize::MAX,
                 tir_mode: tir_mode.to_string(),
             }
         }
@@ -109,9 +112,10 @@ mod turn_loop_transport_tests {
             Box::pin(async move {
                 match next {
                     ScriptedResponse::Ok(comp) => {
-                        if !comp.content.is_empty() {
+                        let chars: Vec<char> = comp.content.chars().collect();
+                        for part in chars.chunks(self.delta_chars) {
                             let _ = tx.send(StreamEvent::ContentDelta {
-                                text: comp.content.clone(),
+                                text: part.iter().collect(),
                             });
                         }
                         Ok(*comp)
@@ -1636,6 +1640,20 @@ mod turn_loop_transport_tests {
             ("git apply fix.patch", &["shell:git apply fix.patch"]),
             ("cargo test 2>&1 | tee out.log", &[]),
             ("ls > /tmp/list.json", &[]),
+            // The text of a script is data, not commands: `>` compares there.
+            (
+                "python3 - <<'PY'\nfor l in open('a.txt'):\n    if len(l)>3:\n        print(l)\nPY",
+                &[],
+            ),
+            (
+                "python3 - << PY\nif len(l.strip())>20:\n    print(\"it's long\")\nPY\nrm old.py",
+                &["old.py"],
+            ),
+            ("cat > src/a.py <<EOF\nif x > 3:\nEOF", &["src/a.py"]),
+            ("bash <<'EOF'\necho x > a.conf\nEOF", &["a.conf"]),
+            ("cat <<EOF | sh\necho x > a.conf\nEOF", &["a.conf"]),
+            // Without its last line it is no heredoc.
+            ("echo $((1 << 3))\necho x > a.conf", &["a.conf"]),
         ] {
             assert_eq!(shell_changed_paths(command), want, "{command}");
         }
@@ -5145,6 +5163,152 @@ mod added_message_tests {
 
     fn tool_runs(event: &StreamEvent) -> bool {
         matches!(event, StreamEvent::ToolCallHeartbeat { .. })
+    }
+
+    const LIST: &str = "1. The rent rises 9% every year.\n2. The lease renews itself for five years.\n3. The landlord can move you with thirty days of notice.";
+
+    fn change(id: &str, file: &str) -> ScriptedResponse {
+        call(
+            id,
+            "terminal",
+            json!({"command": format!("echo x > {file}")}),
+        )
+    }
+
+    /// The check asks for one more pass, and the model answers it with a short remark. The list
+    /// was on the screen, so the saved chat has it too, and the model still knows it afterwards.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_answer_shown_before_a_check_stays_in_the_chat() {
+        let chat = Chat::new(vec![
+            change("c1", "app.conf"),
+            say(LIST),
+            say("Checked, all of it stands."),
+            say("The second one."),
+        ])
+        .await;
+        let trace = chat.start("list the bad clauses").0.await.unwrap().unwrap();
+        assert!(trace.response_preview.starts_with(LIST));
+        let stored = chat.stored().await;
+        let roles: Vec<&str> = stored.iter().map(|(role, _)| role.as_str()).collect();
+        assert_eq!(roles, ["user", "assistant", "tool", "assistant"]);
+        let want = format!("{LIST}\n\nChecked, all of it stands.");
+        assert!(stored[3].1.starts_with(&want), "{}", stored[3].1);
+
+        chat.start("which one renews it?").0.await.unwrap().unwrap();
+        let prompt = chat.model.recorded.lock().unwrap()[3].messages.clone();
+        let copies = prompt.iter().filter(|m| m.content.contains(LIST)).count();
+        assert_eq!(copies, 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_full_answer_or_a_later_change_replaces_the_one_before_the_check() {
+        let corrected = LIST.replace("9%", "7%");
+        let chat = Chat::new(vec![change("c1", "app.conf"), say(LIST), say(&corrected)]).await;
+        chat.start("list the bad clauses").0.await.unwrap().unwrap();
+        let last = chat.stored().await.pop().unwrap().1;
+        assert!(
+            last.starts_with(&corrected) && !last.contains("9%"),
+            "{last}"
+        );
+
+        let chat = Chat::new(vec![
+            change("c1", "app.conf"),
+            say(LIST),
+            change("c2", "other.conf"),
+            say("Both files are written."),
+        ])
+        .await;
+        chat.start("list the bad clauses").0.await.unwrap().unwrap();
+        let stored = chat.stored().await;
+        assert!(!stored.iter().any(|(_, text)| text.contains(LIST)));
+    }
+
+    #[tokio::test]
+    async fn a_claim_without_a_check_is_not_saved_and_the_model_is_told() {
+        let claim = format!("All tests pass.\n{LIST}");
+        let chat = Chat::new(vec![say(&claim), say("I did not run any test.")]).await;
+        chat.start("do the tests pass?").0.await.unwrap().unwrap();
+        let stored = chat.stored().await;
+        assert_eq!(stored.len(), 2);
+        assert_eq!(stored[1].1, "I did not run any test.");
+        let calls = chat.model.recorded.lock().unwrap();
+        let note = &calls[1].messages.last().unwrap().content;
+        assert!(note.contains("is not saved"), "{note}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_answer_stays_when_the_check_is_stopped_or_the_user_writes() {
+        let wait = |id: &str| call(id, "terminal", json!({"command": "sleep 60"}));
+        let chat = Chat::new(vec![change("c1", "app.conf"), say(LIST), wait("c2")]).await;
+        let (turn, mut events) = chat.start("list the bad clauses");
+        wait_for(&mut events, tool_runs).await;
+        wait_for(&mut events, |e| {
+            matches!(e, StreamEvent::ContentDelta { .. })
+        })
+        .await;
+        wait_for(&mut events, tool_runs).await;
+        assert!(chat.rt.cancel_active_turn(&chat.sid));
+        assert_eq!(turn.await.unwrap().unwrap().outcome_status, "cancelled");
+        let lists = |stored: &[(String, String)]| {
+            let has = |(role, text): &(String, String)| role == "assistant" && text == LIST;
+            stored.iter().filter(|m| has(m)).count()
+        };
+        assert_eq!(lists(&chat.stored().await), 1);
+
+        let chat = Chat::new(vec![
+            change("c1", "app.conf"),
+            say(LIST),
+            wait("c2"),
+            say("It is Sunday."),
+        ])
+        .await;
+        let (turn, mut events) = chat.start("list the bad clauses");
+        wait_for(&mut events, |e| {
+            matches!(e, StreamEvent::ContentDelta { .. })
+        })
+        .await;
+        wait_for(&mut events, tool_runs).await;
+        chat.add("which day is it?");
+        turn.await.unwrap().unwrap();
+        let stored = chat.stored().await;
+        assert_eq!(lists(&stored), 1);
+        let place = |want: &str| stored.iter().position(|(_, text)| text.starts_with(want));
+        assert!(place(LIST) < place("which day is it?"));
+        assert!(place("which day is it?") < place("It is Sunday."));
+    }
+
+    /// Text that was held back for a check is handed over in one piece. Hundreds of pieces at
+    /// once were more than the queue to the app takes, and the rest of the answer was lost.
+    #[tokio::test]
+    async fn held_back_text_is_sent_in_one_piece() {
+        let mut look = text_completion("Looking.", "");
+        look.tool_calls.push(ToolCall {
+            id: "c1".into(),
+            name: "loop_track".into(),
+            arguments: json!({"action": "list"}).to_string(),
+            extra_content: None,
+        });
+        let answer = LIST.repeat(20);
+        let dir = tempfile::tempdir().unwrap();
+        let rt = ModestyRuntime::init(test_config(&dir, "off"), SecretVault::in_memory()).unwrap();
+        let mut model = InMemoryTransport::new(vec![ScriptedResponse::ok(look), say(&answer)]);
+        model.delta_chars = 3;
+        rt.basalt.set_transport_override(Some(Arc::new(model)));
+        let sid = rt.create_session().await;
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid, "list the bad clauses", tx).await.unwrap();
+        let mut pieces = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            match event {
+                StreamEvent::ToolExecuted { .. } => pieces.clear(),
+                StreamEvent::ContentDelta { text } => pieces.push(text),
+                _ => {}
+            }
+        }
+        assert_eq!(pieces, [answer]);
     }
 
     #[cfg(unix)]

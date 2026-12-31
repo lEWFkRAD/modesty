@@ -315,16 +315,21 @@ pub(crate) fn sse_response_headers() -> HeaderMap {
     headers
 }
 
-/// Maximum number of queued `StreamEvent`s per SSE response. Slow or stalled
-/// clients never accumulate an unbounded event queue in memory: when the
-/// bounded channel fills or the client disconnects, the bridge stops
-/// forwarding and drains the turn's remaining events to nowhere. A turn is
-/// never cancelled by the state of a client's connection; only an explicit
-/// stop (`api_cancel_session_turn`) cancels one.
+/// Maximum number of queued `StreamEvent`s per SSE response. When the channel
+/// is full the bridge waits for the client, up to [`SSE_STALLED_CLIENT_AFTER`]
+/// for one event. When the client takes nothing for that long or disconnects,
+/// the bridge stops forwarding and drains the turn's remaining events to
+/// nowhere. A turn is never cancelled by the state of a client's connection;
+/// only an explicit stop (`api_cancel_session_turn`) cancels one.
 pub(crate) const SSE_CHANNEL_CAPACITY: usize = 256;
 
+/// How long a client may take nothing from a full channel before it counts as
+/// gone. A full channel alone says little: a turn can hand over more events at
+/// once than fit, and dropping them cut the answer off in the middle.
+const SSE_STALLED_CLIENT_AFTER: Duration = Duration::from_secs(30);
+
 /// Forward a turn's unbounded runtime event stream into a bounded SSE channel.
-/// When the client disconnects or falls too far behind, the bridge stops
+/// When the client disconnects or stops reading, the bridge stops
 /// forwarding and drains the turn's remaining events to nowhere until the
 /// turn ends: the turn runs to completion and its work persists in the
 /// session, so a client that returns finds the finished reply waiting.
@@ -351,13 +356,7 @@ pub(crate) fn spawn_bounded_event_bridge(
                 }
                 ev = rx.recv() => {
                     let Some(ev) = ev else { break; };
-                    match tx.try_send(ev) {
-                        Ok(()) => {}
-                        Err(mpsc::error::TrySendError::Closed(_))
-                        | Err(mpsc::error::TrySendError::Full(_)) => {
-                            forwarding = false;
-                        }
-                    }
+                    forwarding = tx.send_timeout(ev, SSE_STALLED_CLIENT_AFTER).await.is_ok();
                 }
             }
         }

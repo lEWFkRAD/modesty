@@ -210,8 +210,10 @@ impl ModestyRuntime {
     ) -> Result<(TurnTrace, bool)> {
         let mut runner = prepare_runner(self, params, cancel_rx, activity).await?;
         let rounds = runner.execute_rounds().await;
-        // After a stop or an error too: the user sees these messages in the chat.
+        // After a stop or an error too: the user sees these messages in the chat. While a call
+        // waits for an approval nothing may come between it and its result.
         if !runner.c.paused_for_approval {
+            runner.save_shown_draft().await?;
             runner.read_added_messages().await?;
         }
         rounds?;

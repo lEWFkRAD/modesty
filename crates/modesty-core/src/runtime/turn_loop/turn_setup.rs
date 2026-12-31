@@ -378,6 +378,7 @@ pub(super) async fn prepare_runner<'a>(
         persisted_max_msg_id,
         active_user_msg_idx,
         unpersisted_draft_indices: Vec::new(),
+        shown_draft: None,
         activity,
     })
 }

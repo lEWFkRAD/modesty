@@ -3784,6 +3784,48 @@ async fn bounded_bridge_drains_after_client_disconnect() {
         .unwrap();
 }
 
+fn burst() -> (tokio::sync::mpsc::UnboundedReceiver<StreamEvent>, String) {
+    let (turn_tx, turn_rx) = tokio::sync::mpsc::unbounded_channel();
+    let words: Vec<String> = (0..1000).map(|n| format!("{n} ")).collect();
+    for text in words.clone() {
+        turn_tx.send(StreamEvent::ContentDelta { text }).unwrap();
+    }
+    (turn_rx, words.concat())
+}
+
+/// A turn can hand over far more events at once than the channel holds. A client that reads
+/// gets all of them.
+#[tokio::test]
+async fn bounded_bridge_delivers_a_burst_larger_than_the_channel() {
+    let (turn_rx, sent) = burst();
+    let (sse_tx, mut sse_rx) = tokio::sync::mpsc::channel(4);
+    let _bridge = spawn_bounded_event_bridge(turn_rx, sse_tx);
+    let mut got = String::new();
+    while let Some(event) = sse_rx.recv().await {
+        if let StreamEvent::ContentDelta { text } = event {
+            got.push_str(&text);
+        }
+    }
+    assert_eq!(got, sent);
+}
+
+/// A client that stops reading without going away does not hold up the turn's events for ever.
+#[tokio::test(start_paused = true)]
+async fn bounded_bridge_gives_up_on_a_client_that_stops_reading() {
+    let (turn_rx, _) = burst();
+    let (sse_tx, mut sse_rx) = tokio::sync::mpsc::channel(4);
+    let bridge = spawn_bounded_event_bridge(turn_rx, sse_tx);
+    tokio::time::timeout(std::time::Duration::from_secs(120), bridge)
+        .await
+        .expect("bridge drains once the client has stalled too long")
+        .unwrap();
+    let mut got = 0;
+    while sse_rx.recv().await.is_some() {
+        got += 1;
+    }
+    assert_eq!(got, 4);
+}
+
 #[tokio::test]
 async fn bounded_sse_stream_emits_keepalive_when_idle() {
     let (_tx, rx) = tokio::sync::mpsc::channel::<StreamEvent>(4);

@@ -9,6 +9,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
 use futures_util::StreamExt;
+use modesty_core::update_notice::InstallKind;
 use modesty_core::{
     check_github_release, current_server_platform, evaluate_update_check,
     generate_and_write_signing_key_file, install_github_release, install_staged_binary,
@@ -368,6 +369,8 @@ pub async fn run_github_update_cli(cfg: &ModestyConfig, opts: GithubUpdateCliOpt
     let check =
         check_github_release(&repo, env!("CARGO_PKG_VERSION"), token.as_deref(), None).await?;
 
+    let other_way = InstallKind::at(dest.as_deref()).refusal(&check);
+
     if check_only {
         if as_json {
             println!("{}", serde_json::to_string_pretty(&check)?);
@@ -431,6 +434,9 @@ pub async fn run_github_update_cli(cfg: &ModestyConfig, opts: GithubUpdateCliOpt
             }
         }
         println!("Release URL  : {}", check.html_url);
+        if let Some(other_way) = other_way.filter(|_| check.update_available) {
+            println!("{other_way}");
+        }
         return Ok(());
     }
 
@@ -440,6 +446,9 @@ pub async fn run_github_update_cli(cfg: &ModestyConfig, opts: GithubUpdateCliOpt
             check.repo, check.current_version, check.tag_name
         );
         return Ok(());
+    }
+    if let Some(other_way) = other_way {
+        bail!(other_way);
     }
 
     println!(

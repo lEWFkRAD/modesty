@@ -19,6 +19,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::update_notice::InstallKind;
 use crate::updates::{install_staged_binary, is_newer_version, parse_semver_loose, sha256_file};
 
 /// Default public GitHub repository hosting Modesty release builds.
@@ -1036,18 +1037,20 @@ fn default_desktop_assets_dir() -> PathBuf {
         .join("desktop")
 }
 
-/// Names the package a program belongs to when its parts must not be replaced one by one.
-///
-/// A signed Mac app stops matching its signature when one file in it changes, and Windows lets
-/// nobody write into the folder of an installed MSIX package.
-fn sealed_package(program: &Path) -> Option<&'static str> {
-    let path = program.to_string_lossy().replace('\\', "/").to_lowercase();
-    if path.contains(".app/contents/macos/") {
-        Some("a Mac app")
-    } else if path.contains("/windowsapps/") {
-        Some("a Windows app package")
-    } else {
-        None
+/// Make sure the update can be written before anything is downloaded.
+fn check_writable(dir: &Path, staged_path: &Path, check: &GithubReleaseCheck) -> Result<()> {
+    match fs::File::create(staged_path) {
+        Ok(_) => {
+            let _ = fs::remove_file(staged_path);
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => bail!(
+            "Modesty may not change the files in {}. Install {} the way this copy was installed: {}",
+            dir.display(),
+            check.tag_name,
+            check.html_url
+        ),
+        Err(err) => Err(err).with_context(|| format!("cannot write into {}", dir.display())),
     }
 }
 
@@ -1092,13 +1095,8 @@ pub async fn install_github_release(
         Some(p) => p,
         None => std::env::current_exe().context("cannot determine current executable path")?,
     };
-    if let Some(kind) = sealed_package(&dest_bin) {
-        bail!(
-            "This copy of Modesty is part of {kind}, which only works in one piece. \
-             Download {} and install it over this one: {}",
-            check.tag_name,
-            check.html_url
-        );
+    if let Some(refusal) = InstallKind::of(&dest_bin).refusal(check) {
+        bail!(refusal);
     }
     let parent = dest_bin.parent().ok_or_else(|| {
         anyhow::anyhow!("invalid destination binary path: {}", dest_bin.display())
@@ -1109,6 +1107,7 @@ pub async fn install_github_release(
         ".modesty-gh-update-{}.tmp",
         uuid::Uuid::new_v4().simple()
     ));
+    check_writable(parent, &staged_path, check)?;
 
     let client = build_github_http_client()?;
 
@@ -1298,10 +1297,37 @@ pub async fn install_github_release(
     Ok(result)
 }
 
+/// Answers `/releases/latest` with the first release and the list with all of them.
+#[cfg(test)]
+pub(crate) async fn serve_releases(releases: serde_json::Value) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let body = if String::from_utf8_lossy(&buf[..n]).contains("/releases/latest") {
+                releases[0].to_string()
+            } else {
+                releases.to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+    base_url
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    #[cfg(unix)]
     use tokio::net::TcpListener;
 
     #[test]
@@ -1422,20 +1448,42 @@ mod tests {
         assert!(parse_sha256_from_checksum_text(&sums, "modesty-Windows-X64.exe").is_none());
     }
 
-    #[test]
-    fn programs_inside_a_package_are_not_replaced_one_by_one() {
-        for (path, sealed) in [
-            ("/Applications/Modesty.app/Contents/MacOS/modesty", true),
-            (
-                r"C:\Program Files\WindowsApps\Onyx.Modesty_1.0.0.0_x64__abc\modesty.exe",
-                true,
-            ),
-            ("/home/me/.local/bin/modesty", false),
-            (r"C:\Users\me\Modesty\modesty.exe", false),
-            ("/Users/me/my.apps/modesty", false),
-        ] {
-            assert_eq!(sealed_package(Path::new(path)).is_some(), sealed, "{path}");
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_that_belongs_to_somebody_else_is_named_before_any_download() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = serve_releases(serde_json::json!([{
+            "tag_name": "v9.0.0", "draft": false, "prerelease": false,
+            "assets": [{ "name": "modesty-Linux-X64", "size": 1,
+                "browser_download_url": "http://127.0.0.1:9/modesty-Linux-X64" }]
+        }]))
+        .await;
+        let check =
+            check_github_release_for_target("o/r", "1.0.0", "linux", "x86_64", None, Some(&base))
+                .await
+                .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::File::create(dir.path().join("probe")).is_ok() {
+            return; // An administrator may write everywhere.
         }
+        let err = install_github_release(
+            &check,
+            GithubInstallOptions {
+                dest_path: Some(dir.path().join("modesty")),
+                allow_insecure_localhost: true,
+                ..GithubInstallOptions::default()
+            },
+            None,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.starts_with("Modesty may not change the files in"),
+            "{err}"
+        );
+        assert!(err.contains("v9.0.0"), "{err}");
     }
 
     #[test]
@@ -1649,29 +1697,6 @@ mod tests {
         }
         assert!(saw_completed);
         srv.abort();
-    }
-
-    /// Answers `/releases/latest` with the first release and the list with all of them.
-    async fn serve_releases(releases: serde_json::Value) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base_url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move {
-            while let Ok((mut sock, _)) = listener.accept().await {
-                let mut buf = [0u8; 4096];
-                let n = sock.read(&mut buf).await.unwrap_or(0);
-                let body = if String::from_utf8_lossy(&buf[..n]).contains("/releases/latest") {
-                    releases[0].to_string()
-                } else {
-                    releases.to_string()
-                };
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
-            }
-        });
-        base_url
     }
 
     #[tokio::test]

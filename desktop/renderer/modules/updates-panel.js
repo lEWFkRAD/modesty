@@ -19,12 +19,38 @@
     installing: false,
     desktopCheck: null,
     serverCheck: null,
+    release: null,
     lastError: '',
     lastCheckedAt: null,
   };
 
   const { $, escHtml: esc } = window.ModestyUtils;
-  const { formatBytes } = window.PanelShell;
+  const { formatBytes, copyText, openExternalUrl } = window.PanelShell;
+  const LOOK_AGAIN_MS = 6 * 60 * 60 * 1000;
+
+  // A public release this computer can install by hand. A computer with its own source of
+  // versions gets those instead.
+  function newRelease() {
+    return state.desktopCheck?.update_available || state.serverCheck?.update_available
+      ? null
+      : state.release?.new_version || null;
+  }
+
+  // The steps differ with how this copy came onto the computer.
+  function releaseSteps(release) {
+    switch (release.how) {
+      case 'mac_app': return 'Open the downloaded file. Then close Modesty and drag the new one to Applications, over the old one.';
+      case 'debian_package': return 'Download the package. Then open a terminal in the download folder and type:';
+      default: return 'Open a terminal and type:';
+    }
+  }
+
+  // Only the Modesty on this computer can say how this computer gets a new version.
+  function onThisComputer() {
+    try {
+      return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(state.host?.getApi?.()).hostname);
+    } catch { return false; }
+  }
 
   function activeUpdates() {
     const out = [];
@@ -45,13 +71,19 @@
     const banner = $('#update-available-banner');
     const badge = $('#sidebar-update-badge');
     const items = activeUpdates();
+    const release = newRelease();
 
     if (badge) {
       badge.textContent = String(items.length || 1);
-      badge.classList.toggle('hidden', items.length === 0);
+      badge.classList.toggle('hidden', items.length === 0 && !release);
     }
 
     if (!banner) return;
+    if (release) {
+      renderReleaseBanner(banner, release);
+      return;
+    }
+    banner.classList.remove('calm');
     const sig = updateSignature(items);
     const dismissed = localStorage.getItem(DISMISS_KEY) || '';
     if (items.length === 0 || (sig && sig === dismissed)) {
@@ -72,13 +104,53 @@
     banner.classList.remove('hidden');
 
     $('#upd-banner-install')?.addEventListener('click', () => installUpdate(primary.kind, primary.latest));
-    $('#upd-banner-details')?.addEventListener('click', () => {
-      state.host?.switchView?.('settings');
-      document.getElementById('updates-settings-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    });
-    $('#upd-banner-dismiss')?.addEventListener('click', () => {
-      try { localStorage.setItem(DISMISS_KEY, sig); } catch {}
+    $('#upd-banner-details')?.addEventListener('click', showDetails);
+    $('#upd-banner-dismiss')?.addEventListener('click', () => dismissBanner(banner, sig));
+  }
+
+  function showDetails() {
+    state.host?.switchView?.('about');
+    document.getElementById('updates-settings-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  function dismissBanner(banner, sig) {
+    try { localStorage.setItem(DISMISS_KEY, sig); } catch {}
+    banner.classList.add('hidden');
+  }
+
+  function renderReleaseBanner(banner, release) {
+    const sig = `release:${release.version}`;
+    if (localStorage.getItem(DISMISS_KEY) === sig) {
       banner.classList.add('hidden');
+      banner.innerHTML = '';
+      return;
+    }
+    banner.innerHTML = `
+      <span class="upd-banner-dot" aria-hidden="true"></span><span class="upd-banner-text"><strong>Modesty ${esc(release.version)} is out.</strong> You have ${esc(state.release.current_version)}.</span><button type="button" class="btn-primary upd-banner-btn" id="upd-banner-how">How to update</button><button type="button" class="icon-btn upd-banner-dismiss" id="upd-banner-dismiss" title="Dismiss" aria-label="Dismiss update banner">✕</button>
+    `;
+    banner.classList.add('calm');
+    banner.classList.remove('hidden');
+    // The steps are in view then, so the line has done its work.
+    $('#upd-banner-how')?.addEventListener('click', () => {
+      banner.classList.add('hidden');
+      showDetails();
+    });
+    $('#upd-banner-dismiss')?.addEventListener('click', () => dismissBanner(banner, sig));
+  }
+
+  function renderReleaseSteps(detail, release) {
+    detail.innerHTML = `
+      <div class="upd-release-row calm"><div class="upd-release-head"><strong>Modesty ${esc(release.version)}</strong><span class="updates-head-actions"><button type="button" class="btn-ghost" id="upd-release-page">What is new</button>${release.download_url ? '<button type="button" class="btn-primary" id="upd-release-download">Download</button>' : ''}</span></div>
+        <div class="upd-release-notes">${esc(releaseSteps(release))}</div>
+        ${release.command ? `<div class="upd-command"><code>${esc(release.command)}</code><button type="button" class="btn-ghost" id="upd-release-copy">Copy</button></div>` : ''}
+        <div class="upd-ok-note">Your chats and settings stay.${release.how === 'mac_app' ? '' : ' Close Modesty afterwards and open it again.'}</div>
+      </div>
+    `;
+    detail.classList.remove('hidden');
+    $('#upd-release-page')?.addEventListener('click', () => openExternalUrl(release.page_url));
+    $('#upd-release-download')?.addEventListener('click', () => openExternalUrl(release.download_url));
+    $('#upd-release-copy')?.addEventListener('click', async () => {
+      state.host?.showToast?.(await copyText(release.command) ? 'Copied.' : 'Copying did not work.');
     });
   }
 
@@ -100,7 +172,13 @@
       checkBtn.textContent = state.checking ? 'Checking…' : 'Check for updates';
     }
 
+    const lookRow = $('#upd-look-row');
+    const look = $('#upd-look');
+    if (lookRow) lookRow.classList.toggle('hidden', !state.release || state.release.managed);
+    if (look && state.release) look.checked = state.release.enabled;
+
     const items = activeUpdates();
+    const release = newRelease();
     if (pill) {
       pill.className = 'updates-status-pill';
       if (state.checking) {
@@ -111,6 +189,11 @@
       } else if (items.length > 0) {
         pill.textContent = `${items.length} update${items.length > 1 ? 's' : ''} available`;
         pill.classList.add('avail');
+      } else if (release) {
+        pill.textContent = `${release.version} is out`;
+        pill.classList.add('avail');
+      } else if (state.release && !state.release.managed && !state.release.checked_at) {
+        pill.textContent = 'Not checked';
       } else if (state.lastCheckedAt) {
         pill.textContent = 'Up to date';
         pill.classList.add('ok');
@@ -152,6 +235,8 @@
           `;
         }).join('');
         detail.classList.remove('hidden');
+      } else if (release) {
+        renderReleaseSteps(detail, release);
       } else {
         detail.classList.add('hidden');
         detail.innerHTML = '';
@@ -192,12 +277,23 @@
       });
       const srvRes = await api(`/api/updates/check?${srvParams.toString()}`);
       state.serverCheck = srvRes;
+      if (onThisComputer()) {
+        // An older server does not know this question.
+        const res = await apiFetch(`/api/updates/release?now=${Boolean(opts.manual)}`);
+        state.release = res.ok ? await res.json() : null;
+        if (opts.manual && state.release?.error) throw new Error(state.release.error);
+      }
       state.lastCheckedAt = new Date();
 
       if (opts.manual) {
         const items = activeUpdates();
-        if (items.length > 0) {
+        const release = newRelease();
+        if (items.length > 0 || release) {
           try { localStorage.removeItem(DISMISS_KEY); } catch {}
+        }
+        if (release) {
+          state.host?.showToast?.(`Modesty ${release.version} is out.`);
+        } else if (items.length > 0) {
           state.host?.showToast?.(`Update available: ${items.map((i) => `${i.label} v${i.latest.version}`).join(', ')}`);
         } else {
           state.host?.showToast?.('Modesty is up to date.');
@@ -268,6 +364,22 @@
     }
   }
 
+  async function setLook(on) {
+    try {
+      const res = await state.host.apiFetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ look_for_updates: on }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      state.release = { ...state.release, enabled: on };
+      if (on) await checkForUpdates();
+    } catch (err) {
+      state.host?.showToast?.(`This was not saved: ${err?.message || err}`, 'error');
+    }
+    renderSettingsCard();
+  }
+
   async function init(host) {
     state.host = host;
     const savedCh = localStorage.getItem(CHANNEL_KEY);
@@ -309,6 +421,7 @@
       });
     }
 
+    $('#upd-look')?.addEventListener('change', (e) => setLook(e.target.checked));
     $('#upd-check-btn')?.addEventListener('click', () => checkForUpdates({ manual: true }));
     $('#upd-install-desktop-btn')?.addEventListener('click', () => {
       if (state.desktopCheck?.latest) installUpdate('desktop', state.desktopCheck.latest);
@@ -322,6 +435,7 @@
 
     renderSettingsCard();
     setTimeout(() => { checkForUpdates({ manual: false }); }, 1500);
+    setInterval(() => { checkForUpdates({ manual: false }); }, LOOK_AGAIN_MS);
   }
 
   window.StudioModules = window.StudioModules || {};

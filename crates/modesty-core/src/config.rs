@@ -340,6 +340,10 @@ pub struct ModestyConfig {
     /// Preferred update release channel (`stable` or `canary`).
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
+    /// Ask GitHub once a day whether a newer version is out, and say so in the app. The user's own
+    /// switch in Settings.
+    #[serde(default = "default_true")]
+    pub look_for_updates: bool,
     /// Optional GitHub repository (`owner/repo`) used for GitHub Releases self-updates
     /// (defaults to `lEWFkRAD/modesty`, overridable via `MODESTY_GITHUB_REPO`).
     #[serde(default)]
@@ -775,6 +779,7 @@ impl Default for ModestyConfig {
             updates_dir: None,
             updates_feed_url: None,
             update_channel: default_update_channel(),
+            look_for_updates: true,
             github_repo: None,
             recommendations_url: None,
             packs_dir: None,
@@ -1002,6 +1007,7 @@ impl ModestyConfig {
         merged.other_work_enabled &= user.other_work_enabled;
         merged.project_work_enabled &= user.project_work_enabled;
         merged.web_enabled &= user.web_enabled;
+        merged.look_for_updates &= user.look_for_updates;
         merged.chronoception = user.chronoception;
         merged.proprioception = user.proprioception;
         merged.extension_controls.sites_enabled &= user.extension_controls.sites_enabled;

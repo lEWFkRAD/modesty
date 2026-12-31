@@ -3,6 +3,7 @@
 //! Routes:
 //! - `GET  /api/updates/manifest`
 //! - `GET  /api/updates/check?platform=...&current_version=...&current_code=...&channel=...`
+//! - `GET  /api/updates/release?now=true` (is a newer public release out, and how to install it)
 //! - `GET  /api/updates/download/{platform}/{version}/{filename}`
 //! - `POST /api/updates/publish` (JSON metadata + optional local source_path or install_url)
 //! - `PUT  /api/updates/upload/{platform}/{version}/{filename}` (raw binary upload)
@@ -19,9 +20,10 @@ use axum::{
 };
 use modesty_core::{
     evaluate_update_check, load_manifest, normalize_channel, normalize_platform, publish_release,
-    resolve_registered_artifact, validate_segment, verify_manifest_signature_with_verifying_keys,
-    ManifestVerifyMode, ModestyRuntime, PublishReleaseInput, UpdateCheckRequest,
-    UpdateVerifyingKey, UpdatesManifest, PINNED_RELEASE_KEYS,
+    resolve_registered_artifact, update_notice::look_for_new_version, validate_segment,
+    verify_manifest_signature_with_verifying_keys, ManifestVerifyMode, ModestyConfig,
+    ModestyRuntime, PublishReleaseInput, UpdateCheckRequest, UpdateVerifyingKey, UpdatesManifest,
+    PINNED_RELEASE_KEYS,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -183,6 +185,25 @@ pub(crate) async fn api_updates_check(
     };
     let resp = evaluate_update_check(&manifest, &req, &download_prefix, env!("CARGO_PKG_VERSION"));
     (StatusCode::OK, Json(json!(resp)))
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ReleaseQuery {
+    /// Somebody pressed the button, so ask even if the last answer is fresh.
+    #[serde(default)]
+    pub now: bool,
+}
+
+pub(crate) async fn api_updates_release(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Query(q): Query<ReleaseQuery>,
+) -> impl IntoResponse {
+    // The saved switch, so that it counts without a restart. Everything else stays as started.
+    let mut cfg = rt.config.clone();
+    if let Ok(saved) = ModestyConfig::load(Some(&cfg.config_file_path())) {
+        cfg.look_for_updates = saved.look_for_updates;
+    }
+    Json(look_for_new_version(&cfg, q.now).await)
 }
 
 fn content_type_for_filename(filename: &str) -> &'static str {

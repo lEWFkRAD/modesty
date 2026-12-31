@@ -2434,7 +2434,7 @@ dependencies = [
 
 [[package]]
 name = "modesty-browser"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "dirs",
@@ -2450,7 +2450,7 @@ dependencies = [
 
 [[package]]
 name = "modesty-cli"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2477,7 +2477,7 @@ dependencies = [
 
 [[package]]
 name = "modesty-core"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2511,7 +2511,7 @@ dependencies = [
 
 [[package]]
 name = "modesty-desktop"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "base64 0.23.1",
  "dirs",
@@ -2526,7 +2526,7 @@ dependencies = [
 
 [[package]]
 name = "modesty-effects"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2548,7 +2548,7 @@ dependencies = [
 
 [[package]]
 name = "modesty-gateways"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -2588,7 +2588,7 @@ dependencies = [
 
 [[package]]
 name = "modesty-jobs"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "modesty-effects",
@@ -2602,7 +2602,7 @@ dependencies = [
 
 [[package]]
 name = "modesty-llm"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -2620,7 +2620,7 @@ dependencies = [
 
 [[package]]
 name = "modesty-peer"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",
@@ -2642,7 +2642,7 @@ dependencies = [
 
 [[package]]
 name = "modesty-plugins"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2661,7 +2661,7 @@ dependencies = [
 
 [[package]]
 name = "modesty-relay"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -2684,7 +2684,7 @@ dependencies = [
 
 [[package]]
 name = "modesty-rsi"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2697,7 +2697,7 @@ dependencies = [
 
 [[package]]
 name = "modesty-secrets"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -2712,7 +2712,7 @@ dependencies = [
 
 [[package]]
 name = "modesty-tui"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

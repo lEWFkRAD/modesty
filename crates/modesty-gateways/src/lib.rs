@@ -127,7 +127,7 @@ pub(crate) use routes::{
     },
     updates::{
         api_updates_check, api_updates_download, api_updates_manifest, api_updates_publish,
-        api_updates_upload,
+        api_updates_release, api_updates_upload,
     },
 };
 pub(crate) use telegram::{
@@ -307,6 +307,7 @@ pub fn build_router_with_state(state: AppState) -> Router {
         )
         .route("/api/updates/manifest", get(api_updates_manifest))
         .route("/api/updates/check", get(api_updates_check))
+        .route("/api/updates/release", get(api_updates_release))
         .route(
             "/api/updates/download/{platform}/{version}/{filename}",
             get(api_updates_download),

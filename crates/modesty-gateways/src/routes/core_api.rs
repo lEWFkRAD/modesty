@@ -48,6 +48,7 @@ pub(crate) struct SettingsUpdateReq {
     thinking_level: Option<String>,
     harness_mode: Option<String>,
     resource_meter_enabled: Option<bool>,
+    look_for_updates: Option<bool>,
     tir_mode: Option<String>,
     cwd: Option<String>,
     system_prompt: Option<String>,
@@ -144,6 +145,9 @@ pub(crate) async fn api_save_settings(
             restart_needed = true;
         }
         cfg.resource_meter_enabled = rm;
+    }
+    if let Some(look) = req.look_for_updates {
+        cfg.look_for_updates = look;
     }
     if let Some(c) = req.chronoception {
         rt.senses.set_chrono_config(c.clone());

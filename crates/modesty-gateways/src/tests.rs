@@ -2835,6 +2835,30 @@ async fn updates_manifest_propagates_signature_fields_and_rejects_unsigned_upstr
         .unwrap();
     assert_eq!(down_resp["releases"].as_array().unwrap().len(), 0);
 
+    // A gateway with its own feed never asks GitHub, and the user's switch counts at once.
+    let release_url = format!("http://{down_addr}/api/updates/release?now=true");
+    let settings_url = format!("http://{down_addr}/api/settings");
+    for look in [false, true] {
+        let saved = client
+            .post(&settings_url)
+            .json(&json!({ "look_for_updates": look }))
+            .send()
+            .await
+            .unwrap();
+        assert!(saved.status().is_success());
+        let notice: Value = client
+            .get(&release_url)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(notice["enabled"], look);
+        assert_eq!(notice["managed"], true);
+        assert_eq!(notice["checked_at"], Value::Null);
+    }
+
     // Tampered upstream manifest is rejected even with matching pin
     let mut tampered = load_manifest(&up_updates).unwrap();
     tampered.releases[0].bytes = Some(999_999);

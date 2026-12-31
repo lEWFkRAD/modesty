@@ -25,7 +25,7 @@ sha2.workspace = true
 url.workspace = true
 # Draws the widgets for the home screen of a phone.
 resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts"] }
-png = "0.17"
+png = "0.18"
 # Reads the text of PDFs, in a process of its own.
 pdf-extract = "0.12"
 regex-lite = "0.1"

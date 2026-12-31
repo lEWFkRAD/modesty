@@ -15,8 +15,8 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use modesty_core::{
-    resolve_secret_handle, BasaltClient, CheckpointManager, HarnessMode, ModestyConfig,
-    ModestyRuntime, RsiPromptSpec, ScopesFile, StreamEvent, ThinkingLevel,
+    find_model_for, resolve_secret_handle, BasaltClient, CheckpointManager, HarnessMode,
+    ModestyConfig, ModestyRuntime, RsiPromptSpec, ScopesFile, StreamEvent, ThinkingLevel,
 };
 use modesty_effects::AuditLog;
 use modesty_gateways::serve_web;
@@ -1310,15 +1310,18 @@ async fn cmd_status(cli: &Cli) -> Result<()> {
     let cfg = load_config(cli)?;
     let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
     let basalt = basalt_with_resolved_key(cli, &cfg);
+    // First, because it can change which server is asked.
+    let active = find_model_for(&cfg, &basalt).await;
     let st = basalt.fetch_status().await;
     let tok_ok = cfg.load_kernel_token().is_some();
     println!("Modesty Status");
-    println!("  endpoint:     {}", cfg.base_url);
+    println!("  endpoint:     {}", basalt.base_url());
     println!(
         "  model:        {} (thinking={})",
-        cfg.model, cfg.thinking_level
+        shown_model(&active),
+        cfg.thinking_level
     );
-    println!("  tir_mode:     {}", cfg.tir_mode);
+    println!("  tir_mode:     {}", basalt.tir_mode());
     println!(
         "  kernel_token: {}",
         if tok_ok { "loaded" } else { "missing" }
@@ -1353,18 +1356,27 @@ async fn cmd_status(cli: &Cli) -> Result<()> {
     Ok(())
 }
 
+fn shown_model(active: &str) -> &str {
+    if active.is_empty() {
+        "none yet"
+    } else {
+        active
+    }
+}
+
 async fn cmd_models(cli: &Cli) -> Result<()> {
     let cfg = load_config(cli)?;
     let basalt = basalt_with_resolved_key(cli, &cfg);
-    let models = basalt.fetch_models(&cfg.model).await;
-    println!("Active model:    {}", cfg.model);
+    let active = find_model_for(&cfg, &basalt).await;
+    let models = basalt.fetch_models(&active).await;
+    println!("Active model:    {}", shown_model(&active));
     println!(
         "Thinking level:  {} (options: off, low, medium, high, max)",
         cfg.thinking_level
     );
     println!("\nAvailable models ({}):", models.len());
     for m in models {
-        let mark = if m.id == cfg.model { "*" } else { " " };
+        let mark = if m.id == active { "*" } else { " " };
         let loaded = if m.loaded { " [loaded]" } else { "" };
         let ctx = m
             .max_model_len
@@ -2075,11 +2087,7 @@ fn cmd_jobs(cli: &Cli, action: JobsAction) -> Result<()> {
             .build()
             .context("failed to start runtime for jobs milestone effector")?;
         let basalt = modesty_core::BasaltClient::new(&cfg);
-        let model = if cfg.model.trim().is_empty() {
-            "inkling2-mini".to_string()
-        } else {
-            cfg.model.clone()
-        };
+        let model = rt.block_on(find_model_for(&cfg, &basalt));
         let eff = modesty_core::RuntimeMilestoneEffector::new(
             std::sync::Arc::clone(&store),
             basalt,

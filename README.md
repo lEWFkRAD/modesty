@@ -116,7 +116,7 @@ Publish static dashboards, HTML bundles, and supervised local web apps directly 
 
 ### Historical End-to-End Evaluation (with Inkling-2-Mini + Native TIR)
 
-These results predate the current default model. The shipped default is now `qwen4-35b-a3b` (see `config.example.toml`); Inkling is not loaded in the current stack, and no equivalent Qwen4 evaluation set has been published in this README yet.
+These results were measured with an earlier model. Modesty has no built-in default model: it uses the one you choose or install, or the one it finds running on this computer.
 
 | Benchmark | Result | Throughput / Wall Time |
 | --- | --- | --- |

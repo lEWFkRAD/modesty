@@ -2,6 +2,7 @@ pub(crate) mod added_messages;
 pub(crate) mod commands;
 pub mod glance;
 pub mod milestone;
+pub mod model_search;
 pub(crate) mod other_work;
 pub(crate) mod prompts;
 pub use prompts::{ImportedMemories, MEMORY_ALWAYS_READ, MEMORY_FILE_LIMIT};
@@ -962,6 +963,7 @@ pub struct ModestyRuntime {
     pub config: ModestyConfig,
     pub live_system_prompt: RwLock<String>,
     pub live_model: RwLock<String>,
+    model_search: tokio::sync::Mutex<model_search::ModelSearch>,
     pub live_thinking_level: RwLock<ThinkingLevel>,
     /// Starts as `config.api_key`. Setup changes it when it starts a model on this computer.
     live_api_key: std::sync::RwLock<Option<String>>,
@@ -1110,6 +1112,7 @@ impl ModestyRuntime {
             decision,
             live_system_prompt: RwLock::new(initial_prompt),
             live_model: RwLock::new(initial_model),
+            model_search: Default::default(),
             live_thinking_level: RwLock::new(initial_thinking),
             live_api_key: std::sync::RwLock::new(config.api_key.clone()),
             local_model_starting: tokio::sync::watch::Sender::new(false),
@@ -1158,7 +1161,10 @@ impl ModestyRuntime {
         active_scope: Option<&str>,
         probe_hindsight: bool,
     ) -> RuntimeBodyState {
-        let configured_model = self.config.model.clone();
+        let configured_model = match self.config.model.as_str() {
+            "" => active_model.to_string(),
+            configured => configured.to_string(),
+        };
         let on_primary_model = active_model.eq_ignore_ascii_case(&configured_model)
             || active_model.eq_ignore_ascii_case(&format!("{configured_model}-fast"));
         let pending_approvals = self.effects.pending_count();
@@ -1305,7 +1311,7 @@ impl ModestyRuntime {
         let path_rules = self.path_rules(active_scope.as_ref())?.map(Cow::into_owned);
         let active_model = match model_override.filter(|s| !s.trim().is_empty()) {
             Some(m) => m,
-            None => self.active_model().await,
+            None => self.need_model().await?,
         };
         let active_thinking = match thinking_override {
             Some(t) => t,
@@ -2275,6 +2281,7 @@ impl ModestyRuntime {
     pub async fn set_model(&self, model: &str) {
         let trimmed = model.trim();
         if !trimmed.is_empty() {
+            self.forget_found_model().await;
             *self.live_model.write().await = trimmed.to_string();
         }
     }

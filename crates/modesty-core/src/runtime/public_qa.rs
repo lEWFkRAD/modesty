@@ -333,7 +333,7 @@ impl ModestyRuntime {
         user_text: &str,
         opts: PublicQaOptions,
     ) -> Result<PublicQaReply> {
-        let active_model = self.active_model().await;
+        let active_model = self.find_model().await;
         let model_profile = self.basalt.model_profile(&active_model);
         let soul_md = self.read_memory_file("SOUL.md");
         // Strictly never read USER.md in public Q&A mode; derive owner first name from SOUL.md lead or fallback.

@@ -429,7 +429,7 @@
 
     const modelTxt = document.getElementById('model-label')?.textContent?.trim()
       || document.getElementById('composer-model-select')?.value
-      || 'qwen4-35b-a3b';
+      || 'No model';
     const tempTxt = document.getElementById('temp-label')?.textContent?.trim() || '—°C';
     const vramTxt = document.getElementById('vram-label')?.textContent?.trim() || '…';
     const kvTxt = document.getElementById('kv-label')?.textContent?.trim() || '0%';

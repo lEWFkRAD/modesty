@@ -9,9 +9,7 @@ function renderModelAndThinking() {
   const sel = $('#composer-model-select');
   let optionsChanged = false;
   if (sel) {
-    const list = availableModels.length
-      ? availableModels
-      : [{ id: activeModel, loaded: true }];
+    const list = availableModels;
     const hasActive = list.some((m) => m.id === activeModel);
     const items = hasActive ? list : [{ id: activeModel, loaded: false }, ...list];
     const sig = items.map((m) => `${m.id}:${m.loaded ? 1 : 0}:${m.provider || ''}`).join('|');
@@ -40,7 +38,7 @@ function renderModelAndThinking() {
           const opt = document.createElement('option');
           opt.value = m.id;
           const shortName = m.id.includes('/') ? m.id.split('/').slice(-1)[0] : m.id;
-          opt.textContent = m.loaded ? `${shortName} ●` : shortName;
+          opt.textContent = m.loaded ? `${shortName} ●` : (shortName || 'No model');
           container.appendChild(opt);
         }
         if (multiGroup) sel.appendChild(container);
@@ -70,7 +68,7 @@ function renderModelAndThinking() {
   }
   if (modelChanged) {
     const modelLbl = $('#model-label');
-    if (modelLbl && modelLbl.textContent !== activeModel) modelLbl.textContent = activeModel;
+    if (modelLbl) modelLbl.textContent = activeModel || 'No model';
     const setModel = $('#set-model');
     if (setModel && document.activeElement !== setModel && setModel.value !== activeModel) {
       setModel.value = activeModel;
@@ -89,7 +87,7 @@ async function loadModels(force = false) {
     if (!r.ok) return false;
     const d = await r.json();
     lastModelsData = d;
-    if (d.active_model) activeModel = d.active_model;
+    if (typeof d.active_model === 'string') activeModel = d.active_model;
     if (d.thinking_level) activeThinkingLevel = d.thinking_level;
     if (Array.isArray(d.models)) availableModels = d.models;
     renderModelAndThinking();

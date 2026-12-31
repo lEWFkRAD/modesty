@@ -937,7 +937,7 @@ pub(crate) async fn api_health(
         .map(|v| v.len())
         .unwrap_or(0);
     let auto_approve = rt.effects.is_auto_approve();
-    let active_model = rt.active_model().await;
+    let active_model = rt.model_to_show().await;
     let thinking_level = rt.active_thinking_level().await;
     let harness_mode = rt.active_harness_mode().await;
     let active_sessions = rt.active_session_ids();
@@ -1333,7 +1333,7 @@ pub(crate) async fn api_models(
     State(rt): State<Arc<ModestyRuntime>>,
     Query(query): Query<ModelsQuery>,
 ) -> Json<Value> {
-    let active_model = rt.active_model().await;
+    let active_model = rt.model_to_show().await;
     let thinking_level = rt.active_thinking_level().await;
     let search_q = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let want_all = matches!(
@@ -1397,10 +1397,9 @@ pub(crate) async fn api_set_model(
         if let Err(err) = rt.basalt.validate_model_route(m) {
             return Err((StatusCode::BAD_REQUEST, err));
         }
-        rt.set_model(m).await;
-        cfg.model = m.to_string();
+        rt.choose_model(m, &mut cfg).await;
     } else {
-        cfg.model = rt.active_model().await;
+        rt.keep_model_in(&mut cfg).await;
     }
     if let Some(raw_level) = req.thinking_level.as_deref() {
         let level = ThinkingLevel::parse_str(raw_level).ok_or_else(|| {
@@ -1435,7 +1434,14 @@ pub(crate) async fn api_status(
     State(main_home): State<Option<Arc<main_home::MainHome>>>,
     Query(q): Query<StatusQuery>,
 ) -> Json<Value> {
-    let basalt: BasaltStatus = if q.live.as_deref() == Some("1") {
+    let live = q.live.as_deref() == Some("1");
+    // First, because it can change which server is asked.
+    let active_model = if live {
+        rt.find_model().await
+    } else {
+        rt.model_to_show().await
+    };
+    let basalt: BasaltStatus = if live {
         rt.basalt.fetch_status().await
     } else {
         rt.basalt.latest_status().await
@@ -1443,7 +1449,6 @@ pub(crate) async fn api_status(
     let pending = rt.effects.pending_count();
     let plugins = rt.plugins.lock().await.tool_count();
     let auto_approve = rt.effects.is_auto_approve();
-    let active_model = rt.active_model().await;
     let thinking_level = rt.active_thinking_level().await;
     let sid_opt = q
         .session_id

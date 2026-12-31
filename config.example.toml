@@ -1,5 +1,6 @@
 base_url = "http://127.0.0.1:8010/v1"
-model = "qwen4-35b-a3b"
+# The model to use. Without this line Modesty uses the one it finds running on this computer.
+# model = "glimmer-1.5-abliterated"
 # Only when the engine asks for a tool token: the file that holds it.
 # kernel_token_file = "~/.modesty/tir_kernel_token"
 tir_mode = "kernel_merge"

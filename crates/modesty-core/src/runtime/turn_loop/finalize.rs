@@ -392,7 +392,8 @@ impl<'a> TurnRunner<'a> {
         let title_model = if matches!(
             provider,
             tool_adapt::ProviderKind::BasaltTir | tool_adapt::ProviderKind::LocalOpenAi
-        ) {
+        ) && !self.rt.config.model.is_empty()
+        {
             self.rt.config.model.clone()
         } else {
             trace.model.clone()

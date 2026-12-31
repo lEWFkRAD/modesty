@@ -130,7 +130,7 @@ pub async fn keep_widgets_fresh(rt: Arc<ModestyRuntime>) {
 
 impl ModestyRuntime {
     async fn is_model_paid(&self) -> bool {
-        let model = self.active_model().await;
+        let model = self.find_model().await;
         self.basalt.model_profile(&model).is_cloud
     }
 
@@ -197,7 +197,7 @@ impl ModestyRuntime {
         // The rules of the chat that the widget was made in hold here too.
         let chat = record.session_id.as_deref();
         let scope = self.resolve_scope(chat).await?;
-        let model = self.active_model().await;
+        let model = self.find_model().await;
         let profile = self.basalt.model_profile(&model);
         enforce_scope_model_locality(scope.as_ref(), &model, &self.config.base_url, &profile)?;
         if from == From::Web && scope.as_ref().is_some_and(|s| s.local_only) {

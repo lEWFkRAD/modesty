@@ -949,7 +949,7 @@ let pendingCount = 0;
 let autoApproveEnabled = false;
 let liveTirEnabled = true;
 let defaultSystemPrompt = '';
-let activeModel = 'qwen4-35b-a3b';
+let activeModel = '';
 let activeThinkingLevel = 'high';
 let availableModels = [];
 let lastUserPrompt = '';
@@ -1290,8 +1290,7 @@ async function pollStatus(force = false) {
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const d = await r.json();
     const b = d.basalt || {};
-    if (d.active_model) activeModel = d.active_model;
-    else if (b.model) activeModel = b.model;
+    activeModel = d.active_model || b.model || '';
     if (d.thinking_level) activeThinkingLevel = d.thinking_level;
 
     const reachable = Boolean(b.reachable);

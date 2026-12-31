@@ -234,7 +234,7 @@ pub(crate) async fn api_oneshot(
     }
     messages.push(mk("user", prompt.to_string()));
 
-    let model = rt.live_model.read().await.clone();
+    let model = model_or_unavailable(&rt).await?;
     let opts = modesty_core::BasaltRequestOptions {
         disable_tir: true,
         max_tokens_override: Some(req.max_tokens.unwrap_or(1024).clamp(64, 4096)),
@@ -251,6 +251,11 @@ pub(crate) async fn api_oneshot(
         "reply": completion.content.trim(),
         "model": model,
     })))
+}
+
+async fn model_or_unavailable(rt: &ModestyRuntime) -> Result<String, (StatusCode, String)> {
+    let model = rt.need_model().await;
+    model.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e.to_string()))
 }
 
 /// OpenAI-compatible models list (proxies live backend models + active model).
@@ -497,7 +502,7 @@ pub(crate) async fn api_openai_chat_completions(
     if is_tool_choice_none(req.tool_choice.as_ref()) {
         let model = match model_override {
             Some(m) => m,
-            None => rt.active_model().await,
+            None => model_or_unavailable(&rt).await?,
         };
         let mut chat_messages = Vec::with_capacity(req.messages.len());
         for m in &req.messages {
@@ -705,7 +710,7 @@ pub(crate) async fn api_openai_chat_completions(
     let active_scope = rt.sessions.get_session_scope(&sid).await.ok().flatten();
     let model = match model_override.clone() {
         Some(m) => m,
-        None => rt.active_model().await,
+        None => model_or_unavailable(&rt).await?,
     };
 
     if req.stream {

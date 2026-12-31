@@ -7,6 +7,7 @@ pub mod error;
 pub mod events;
 pub mod probe;
 pub(crate) mod request;
+mod running_model;
 pub mod sse;
 pub mod stream_helpers;
 pub mod tool_adapt;
@@ -22,6 +23,7 @@ pub use events::{
     AskUserResponse, BasaltStatus, GoalLogEntry, GoalState, PlanState, PlanStep, StreamEvent,
     TirEventParser, TodoItem,
 };
+pub use running_model::{RunningModel, USUAL_MODEL_SERVERS};
 pub use stream_helpers::{
     clean_generated_session_title, decode_partial_json_string, detect_stream_repetition_loop,
     extract_live_html_draft,

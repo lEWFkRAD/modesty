@@ -12,6 +12,7 @@ use modesty_rsi::TirHopRecord;
 use crate::error::LlmError;
 use crate::events::{BasaltStatus, StreamEvent};
 use crate::probe::SharedProbe;
+use crate::running_model;
 use crate::tool_adapt::{self, ModelProfile};
 use crate::transport::{BoxFuture, LlmTransport};
 use crate::types::{
@@ -905,14 +906,13 @@ impl BasaltClient {
                     // route so a healthy backend is not reported as offline. Kept
                     // short: this runs on every status poll after the `/status`
                     // request, so a hung `/models` must not double the stall.
-                    let models_ok = matches!(
-                        models_request.send().await,
-                        Ok(r) if r.status().is_success()
-                    );
-                    status.reachable = models_ok;
-                    status.loaded = models_ok;
-                    if models_ok {
-                        status.model = configured_model;
+                    let answer = models_request.send().await.ok();
+                    if let Some(answer) = answer.filter(|r| r.status().is_success()) {
+                        let list = answer.json::<Value>().await.unwrap_or_default();
+                        let served = running_model::pick("", &list, &configured_model);
+                        status.reachable = true;
+                        status.model = served.map_or(configured_model, |it| it.model);
+                        status.loaded = !status.model.is_empty();
                     }
                 }
                 _ => {

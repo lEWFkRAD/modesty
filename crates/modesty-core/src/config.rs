@@ -15,7 +15,8 @@ use crate::personas::persona_by_name;
 // ---------------------------------------------------------------------------
 
 pub(crate) const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8010/v1";
-pub(crate) const DEFAULT_MODEL: &str = "qwen4-35b-a3b";
+/// The model name that settings got up to 1.0.1 when nobody had chosen one.
+const FORMERLY_ASSUMED_MODEL: &str = "qwen4-35b-a3b";
 pub(crate) const DEFAULT_TIR_MODE: &str = "kernel_merge";
 pub(crate) const DEFAULT_DATA_DIR: &str = "~/.modesty";
 pub const ENV_MODESTY_DATA_DIR: &str = "MODESTY_DATA_DIR";
@@ -235,6 +236,8 @@ impl std::fmt::Display for OutputMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModestyConfig {
     pub base_url: String,
+    /// Empty when no model was chosen or installed. Modesty then uses the one it finds running.
+    #[serde(default)]
     pub model: String,
     #[serde(default)]
     pub thinking_level: ThinkingLevel,
@@ -732,7 +735,7 @@ impl Default for ModestyConfig {
     fn default() -> Self {
         Self {
             base_url: DEFAULT_BASE_URL.to_string(),
-            model: DEFAULT_MODEL.to_string(),
+            model: String::new(),
             thinking_level: ThinkingLevel::default(),
             api_key: None,
             kernel_token_file: None,
@@ -1112,6 +1115,10 @@ impl ModestyConfig {
     fn parse_file(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)?;
         let mut cfg: ModestyConfig = toml::from_str(&text)?;
+        // Nobody chose this. Where it really runs, it is found again.
+        if cfg.model == FORMERLY_ASSUMED_MODEL && cfg.base_url == DEFAULT_BASE_URL {
+            cfg.model.clear();
+        }
         cfg.enforce_api_key_slot()?;
         Ok(cfg)
     }

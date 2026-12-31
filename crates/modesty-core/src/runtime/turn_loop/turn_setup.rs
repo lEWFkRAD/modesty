@@ -90,7 +90,7 @@ pub(super) async fn prepare_runner<'a>(
     let scope_name = active_scope.as_ref().map(|s| s.name.clone());
     let mut active_model = match model_override.as_ref() {
         Some(m) if !m.trim().is_empty() => m.trim().to_string(),
-        _ => rt.active_model().await,
+        _ => rt.need_model().await?,
     };
     let mut active_thinking = match thinking_override {
         Some(lvl) => lvl,

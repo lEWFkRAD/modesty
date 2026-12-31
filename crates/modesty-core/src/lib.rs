@@ -133,6 +133,7 @@ pub use recommendations::{
     PackRecommendation, PackTradeoffs, RecommendationDataset, RecommendationMeta,
     RecommendationPack, RecommendationReport, BUNDLED_RECOMMENDATIONS_JSON, WEEKLY_REFRESH_SECS,
 };
+pub use runtime::model_search::find_model_for;
 pub use runtime::{
     annotate_plugin_tool_read_only, Added, ImportedMemories, ModestyRuntime, PublicQaOptions,
     PublicQaReply, RuntimeMilestoneEffector, TurnOverrides, MEMORY_ALWAYS_READ, MEMORY_FILE_LIMIT,

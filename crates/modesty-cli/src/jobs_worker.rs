@@ -202,11 +202,7 @@ pub fn run_from_args(argv: &[String]) -> Result<()> {
                 .build()
                 .context("failed to build Tokio runtime for milestone effector")?;
             let basalt = modesty_core::BasaltClient::new(&cfg);
-            let model = if cfg.model.trim().is_empty() {
-                "qwen4-35b-a3b".to_string()
-            } else {
-                cfg.model.clone()
-            };
+            let model = rt.block_on(modesty_core::find_model_for(&cfg, &basalt));
             let eff = modesty_core::RuntimeMilestoneEffector::new(
                 std::sync::Arc::clone(&store),
                 basalt,

@@ -115,10 +115,13 @@ pub(crate) async fn api_save_settings(
         if let Err(err) = rt.basalt.validate_model_route(&v) {
             return Err((StatusCode::BAD_REQUEST, err));
         }
-        rt.set_model(&v).await;
-        cfg.model = v;
+        let typed_url = (cfg.base_url != rt.config.base_url).then(|| cfg.base_url.clone());
+        rt.choose_model(&v, &mut cfg).await;
+        if let Some(url) = typed_url {
+            cfg.base_url = url;
+        }
     } else {
-        cfg.model = rt.active_model().await;
+        rt.keep_model_in(&mut cfg).await;
     }
     if let Some(raw_level) = req.thinking_level.as_deref() {
         if let Some(level) = ThinkingLevel::parse_str(raw_level) {
@@ -832,6 +835,7 @@ mod tests {
             data_dir: dir.path().to_string_lossy().to_string(),
             cwd: dir.path().to_string_lossy().to_string(),
             base_url: format!("http://{}/v1", model.local_addr().unwrap()),
+            model: "a-model".to_string(),
             // Nothing may reach the memory service of the machine that runs the tests.
             hindsight_url: "http://127.0.0.1:9".to_string(),
             hindsight_auto_retain: false,

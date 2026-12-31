@@ -316,7 +316,7 @@ pub async fn run_tui(
     let mut state = AppState {
         session_id: Some(sid.clone()),
         auto_approve: runtime.effects.is_auto_approve(),
-        active_model: runtime.active_model().await,
+        active_model: runtime.find_model().await,
         thinking_level: runtime.active_thinking_level().await,
         active_scope,
         open_sentinels,

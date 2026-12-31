@@ -612,7 +612,7 @@ fn sys_probe_routes_to_exec_command_not_external_plugin() {
 fn config_default() {
     let cfg = ModestyConfig::default();
     assert_eq!(cfg.base_url, "http://127.0.0.1:8010/v1");
-    assert_eq!(cfg.model, "qwen4-35b-a3b");
+    assert_eq!(cfg.model, "", "no model is assumed");
     assert_eq!(cfg.tir_mode, "kernel_merge");
     assert!(cfg.system_prompt.contains("Modesty"));
 }
@@ -2944,6 +2944,7 @@ async fn turns_without_a_scope_still_respect_the_blocked_folders() {
     let cfg = ModestyConfig {
         data_dir: data,
         cwd: home.clone(),
+        model: "a-model".to_string(),
         ..ModestyConfig::default()
     };
     let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();

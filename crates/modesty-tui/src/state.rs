@@ -2198,7 +2198,9 @@ pub(crate) async fn load_session_into_state(
 }
 
 pub(crate) async fn persist_model_thinking(runtime: &Arc<ModestyRuntime>) {
-    let model = runtime.active_model().await;
+    let mut in_use = runtime.config.clone();
+    runtime.keep_model_in(&mut in_use).await;
+    let model = in_use.model;
     let thinking_level = runtime.active_thinking_level().await;
     let cfg_path = runtime.config.config_file_path();
     let _ = tokio::task::spawn_blocking(move || {

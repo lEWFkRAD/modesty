@@ -4405,11 +4405,16 @@ async fn spawn_delayed_service(delay: Duration) -> String {
     format!("http://{addr}")
 }
 
-async fn spawn_gateway_for_engine(engine: &str, memory: &str) -> (tempfile::TempDir, String) {
+async fn spawn_gateway_for_engine(
+    engine: &str,
+    model: &str,
+    memory: &str,
+) -> (tempfile::TempDir, String) {
     let tmp = tempfile::tempdir().unwrap();
     let cfg = ModestyConfig {
         data_dir: tmp.path().to_string_lossy().to_string(),
         base_url: format!("{engine}/v1"),
+        model: model.to_string(),
         hindsight_url: memory.to_string(),
         ..Default::default()
     };
@@ -4443,7 +4448,7 @@ async fn get_status_json(url: String) -> Value {
 #[tokio::test]
 async fn status_routes_answer_although_engine_and_memory_hang() {
     // Router keys from the environment would add Nous/OpenRouter/Gemini defaults
-    // to /api/models; this test asserts the single configured fallback.
+    // to /api/models; this test asserts the configured model only, or none.
     for k in [
         "NOUS_API_KEY",
         "NOUS_PROXY_URL",
@@ -4455,28 +4460,31 @@ async fn status_routes_answer_although_engine_and_memory_hang() {
         std::env::remove_var(k);
     }
     let hung = spawn_delayed_service(Duration::from_secs(3600)).await;
-    let (_tmp, base) = spawn_gateway_for_engine(&hung, &hung).await;
-    // Deploy scripts give /api/health 4 seconds and roll back when it does not answer.
-    let answers = tokio::time::timeout(Duration::from_secs(4), async {
-        tokio::join!(
-            get_status_json(format!("{base}/api/status")),
-            get_status_json(format!("{base}/api/health")),
-            get_status_json(format!("{base}/api/models")),
-        )
-    });
-    let (status, health, models) = answers.await.expect("a hung engine held up the gateway");
-    assert_eq!(status["basalt"]["reachable"], false);
-    assert_eq!(health["ok"], false);
-    assert_eq!(health["status"], "down");
-    assert_eq!(health["hindsight"]["healthy"], false);
-    assert!(health["build_git_sha"].is_string());
-    assert_eq!(models["models"].as_array().map(Vec::len), Some(1));
+    for (model, listed) in [("", 0), ("my-model", 1)] {
+        let (_tmp, base) = spawn_gateway_for_engine(&hung, model, &hung).await;
+        // Deploy scripts give /api/health 4 seconds and roll back when it does not answer.
+        let answers = tokio::time::timeout(Duration::from_secs(4), async {
+            tokio::join!(
+                get_status_json(format!("{base}/api/status")),
+                get_status_json(format!("{base}/api/health")),
+                get_status_json(format!("{base}/api/models")),
+            )
+        });
+        let (status, health, models) = answers.await.expect("a hung engine held up the gateway");
+        assert_eq!(status["basalt"]["reachable"], false);
+        assert_eq!(health["ok"], false);
+        assert_eq!(health["status"], "down");
+        assert_eq!(health["hindsight"]["healthy"], false);
+        assert!(health["build_git_sha"].is_string());
+        assert_eq!(status["active_model"], model);
+        assert_eq!(models["models"].as_array().map(Vec::len), Some(listed));
+    }
 }
 
 #[tokio::test]
 async fn live_status_waits_for_a_slow_engine() {
     let slow = spawn_delayed_service(Duration::from_millis(2600)).await;
-    let (_tmp, base) = spawn_gateway_for_engine(&slow, "").await;
+    let (_tmp, base) = spawn_gateway_for_engine(&slow, "", "").await;
     let (quick, live) = tokio::join!(
         get_status_json(format!("{base}/api/status")),
         get_status_json(format!("{base}/api/status?live=1")),

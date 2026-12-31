@@ -535,7 +535,7 @@ impl ModestyRuntime {
 
     async fn model_command(&self, rest: &str) -> String {
         let trimmed = rest.trim();
-        let active = self.active_model().await;
+        let active = self.find_model().await;
         let effort = self.active_thinking_level().await;
         let favs = self.favorite_models();
 
@@ -729,8 +729,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
             Ok(cfg) => cfg,
             Err(err) => return format!("Cannot update config: {err:#}"),
         };
-        self.set_model(&resolved).await;
-        cfg.model = resolved.clone();
+        self.choose_model(&resolved, &mut cfg).await;
         if let Some(lvl) = requested_effort {
             self.set_thinking_level(lvl).await;
             cfg.thinking_level = lvl;
@@ -765,13 +764,13 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
             Err(err) => return format!("Cannot update config: {err:#}"),
         };
         self.set_thinking_level(level).await;
-        cfg.model = self.active_model().await;
+        self.keep_model_in(&mut cfg).await;
         cfg.thinking_level = level;
         let _ = cfg.save_to(&self.config.config_file_path());
         format!(
             "✓ Thinking effort set to **`{}`** (Active model: `{}`)",
             level.as_str(),
-            cfg.model
+            self.active_model().await
         )
     }
 
@@ -810,7 +809,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
         };
         self.set_harness_mode(mode).await;
         cfg.harness_mode = mode;
-        cfg.model = active_model.clone();
+        self.keep_model_in(&mut cfg).await;
         cfg.thinking_level = self.active_thinking_level().await;
         let _ = cfg.save_to(&self.config.config_file_path());
         let effective = format_effective(mode);

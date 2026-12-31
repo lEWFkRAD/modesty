@@ -440,7 +440,7 @@ async fn run_excel_llm_once(
     messages: &[ChatMessage],
     request_id: &str,
 ) -> anyhow::Result<String> {
-    let model = rt.live_model.read().await.clone();
+    let model = rt.need_model().await?;
     let thinking = *rt.live_thinking_level.read().await;
     let opts = BasaltRequestOptions {
         disable_tir: true,

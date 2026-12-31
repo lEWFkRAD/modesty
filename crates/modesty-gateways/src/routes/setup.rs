@@ -157,7 +157,7 @@ pub(crate) async fn api_setup_status(
     let installed_packs = list_installed_packs(&packs_dir, &outcome.dataset);
     let first_run_needed = is_first_run_needed(&data_dir, &packs_dir, &outcome.dataset);
     let first_run_state = load_first_run_state(&data_dir);
-    let active_model = rt.active_model().await;
+    let active_model = rt.model_to_show().await;
     let base_url = rt.active_base_url();
     let engine = setup.engine.status().await;
 

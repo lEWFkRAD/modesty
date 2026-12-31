@@ -293,7 +293,7 @@ impl ModestyRuntime {
         if let Some(denied) = self.deny_blocked_job_steps(session_id, &steps, steps_run_in) {
             return denied;
         }
-        let active_model = self.active_model().await;
+        let active_model = self.find_model().await;
         let pin = self.live_job_pin(&active_model);
         let mut budget = jobs::Budget::default();
         if let Some(ms) = arg_u64(args, "max_steps") {
@@ -438,7 +438,7 @@ impl ModestyRuntime {
             return err_out(format!("job {action} requires 'job_id'."));
         }
         let accept_new_version = arg_bool(args, "accept_new_version", false);
-        let active_model = self.active_model().await;
+        let active_model = self.find_model().await;
         let current_pin = self.live_job_pin(&active_model);
         let active_thinking = self.active_thinking_level().await;
         let store = self.jobs.clone();

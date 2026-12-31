@@ -32,7 +32,7 @@
     function getPrimaryPane() { return document.getElementById('chat-pane'); }
 
     function shortModel(m) {
-      const s = String(m || 'qwen4-35b-a3b');
+      const s = String(m || 'No model');
       return s.includes('/') ? s.split('/').pop() : s;
     }
 
@@ -1052,7 +1052,7 @@
               <img class="empty-wordmark wm-light-bg" src="assets/wordmark-dark-on-transparent.png" alt="Modesty" />
               <h1 class="empty-heading">What shall we build?</h1>
               <p class="empty-sub">
-                Running <strong class="split-empty-model">qwen4-35b-a3b</strong> · drag any thread here or start typing.
+                Running <strong class="split-empty-model">No model</strong> · drag any thread here or start typing.
               </p>
             </div>
           </div>
@@ -1065,7 +1065,7 @@
               <div class="composer-left">
                 <button type="button" class="composer-effort-pill split-meta-chip split-model-chip" title="Uses active model (click to switch)">
                   <span class="pill-spark">✦</span>
-                  <span class="split-model-label">qwen4-35b-a3b</span>
+                  <span class="split-model-label">No model</span>
                 </button>
                 <button type="button" class="composer-effort-pill split-meta-chip split-effort-chip" title="Click to cycle thinking effort">
                   <span class="effort-prefix">Thinking:</span>

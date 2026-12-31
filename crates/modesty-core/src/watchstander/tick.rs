@@ -410,7 +410,7 @@ impl ModestyRuntime {
             .map(|wt| wt.path().to_path_buf())
             .unwrap_or_else(|| target_repo.clone());
 
-        let model = self.active_model().await;
+        let model = self.find_model().await;
         let thinking = self.active_thinking_level().await;
         let profile = self.basalt.model_profile(&model);
         let raw_tools = watch_tool_specs(in_isolated_worktree);

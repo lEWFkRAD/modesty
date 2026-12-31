@@ -81,7 +81,7 @@
 
         <div class="gpu-pill">
           <div class="gpu-row">
-            <span class="gpu-model" id="model-label">qwen4-35b-a3b</span>
+            <span class="gpu-model" id="model-label">No model</span>
             <span class="gpu-meta-right"><span id="temp-label">—°C</span> · <span id="ctx-label">256K</span></span>
           </div>
           <div class="hw-meter-row" title="GPU VRAM usage">
@@ -236,7 +236,7 @@
                     <div class="composer-model-wrap" title="Switch active model (live)">
                       <span class="pill-spark">✦</span>
                       <select id="composer-model-select" class="composer-select" aria-label="Select model">
-                        <option value="qwen4-35b-a3b">qwen4-35b-a3b</option>
+                        <option value="">No model</option>
                       </select>
                     </div>
                     <div class="popover-anchor composer-effort-wrap" id="composer-effort-wrap">
@@ -770,7 +770,7 @@
               <div class="set-group form-grid">
                 <label>
                   <span>Default model</span>
-                  <input type="text" id="set-model" placeholder="qwen4-35b-a3b" />
+                  <input type="text" id="set-model" placeholder="The one found running" />
                 </label>
                 <label>
                   <span>Default thinking<small>How long it reasons before it answers.</small></span>

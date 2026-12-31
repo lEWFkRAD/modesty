@@ -491,7 +491,7 @@
   const escapeHtml = window.ModestyUtils.escHtml;
 
   const modelState = {
-    active: 'qwen4-35b-a3b',
+    active: '',
     thinking: 'high',
     models: [],
     favorites: [],
@@ -499,7 +499,7 @@
   };
 
   function shortModelLabel(id) {
-    if (!id) return 'model';
+    if (!id) return 'No model';
     if (id === window.StudioModules?.OpenRouterConnect?.FREE_MODEL) return 'Free models';
     const parts = String(id).split('/');
     return parts[parts.length - 1] || id;
@@ -534,12 +534,12 @@
       <span class="nm-trigger-label">${escapeHtml(shortModelLabel(modelState.active))}</span>
       <span class="nm-caret">⌄</span>
     `;
-    btn.title = `${modelState.active} · Thinking: ${modelState.thinking} (Ctrl+M or /model)`;
+    btn.title = `${modelState.active || 'No model'} · Thinking: ${modelState.thinking} (Ctrl+M or /model)`;
   }
 
   function applyModelsPayload(d) {
     if (!d || typeof d !== 'object') return;
-    if (d.active_model) modelState.active = d.active_model;
+    if (typeof d.active_model === 'string') modelState.active = d.active_model;
     if (d.thinking_level) modelState.thinking = d.thinking_level;
     if (Array.isArray(d.models)) modelState.models = d.models;
     if (Array.isArray(d.favorite_models)) modelState.favorites = d.favorite_models;
@@ -728,7 +728,7 @@
           <div class="nocturne-modal-head">
             <div>
               <h3>Model &amp; Thinking Effort</h3>
-              <div class="nocturne-modal-sub">Active: <code>${escapeHtml(modelState.active)}</code> · Star ★ models to pin them across Mac, Linux &amp; iOS.</div>
+              <div class="nocturne-modal-sub">Active: <code>${escapeHtml(modelState.active || 'No model')}</code> · Star ★ models to pin them across Mac, Linux &amp; iOS.</div>
             </div>
             <button type="button" class="icon-btn" id="nm-close" aria-label="Close" title="Close (Esc)">×</button>
           </div>

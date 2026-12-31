@@ -246,6 +246,7 @@ pub(crate) mod tests {
             data_dir: dir.to_string_lossy().to_string(),
             cwd: dir.to_string_lossy().to_string(),
             base_url: format!("http://{}/v1", model.local_addr().unwrap()),
+            model: "a-model".to_string(),
             // Nothing may reach the memory service of the machine that runs the tests.
             hindsight_url: "http://127.0.0.1:9".to_string(),
             hindsight_auto_retain: false,

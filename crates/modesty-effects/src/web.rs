@@ -57,6 +57,31 @@ impl SearchApiKeys {
         }
     }
 
+    /// Nobody chose a SearXNG address: the usual one on this computer is only worth a look.
+    fn searxng_is_a_guess(&self) -> bool {
+        Self::non_empty(self.searxng_url.as_deref()).is_none()
+            && std::env::var("MODESTY_SEARXNG_URL")
+                .ok()
+                .and_then(|s| Self::non_empty(Some(&s)))
+                .is_none()
+    }
+
+    /// The search services with a key, or an address of their own, by the names people know.
+    pub fn sources(&self) -> Vec<&'static str> {
+        [
+            (
+                !self.searxng_is_a_guess() && self.effective_searxng_url().is_some(),
+                "SearXNG",
+            ),
+            (self.effective_brave().is_some(), "Brave"),
+            (self.effective_tavily().is_some(), "Tavily"),
+            (self.effective_exa().is_some(), "Exa"),
+        ]
+        .into_iter()
+        .filter_map(|(set, name)| set.then_some(name))
+        .collect()
+    }
+
     fn effective_brave(&self) -> Option<String> {
         Self::non_empty(self.brave.as_deref()).or_else(|| {
             std::env::var("BRAVE_API_KEY")
@@ -416,7 +441,7 @@ async fn search_brave(
         .await
         .context("Brave Search request failed")?;
     if !resp.status().is_success() {
-        return Err(anyhow!("Brave Search returned HTTP {}", resp.status()));
+        return Err(ServiceRefusal::error("Brave Search", resp.status()));
     }
     let body = read_bounded_text(resp, MAX_SEARCH_BODY_BYTES).await?;
     let v: serde_json::Value = serde_json::from_str(&body).context("parse Brave Search JSON")?;
@@ -503,7 +528,7 @@ async fn search_tavily(
         .await
         .context("Tavily Search request failed")?;
     if !resp.status().is_success() {
-        return Err(anyhow!("Tavily Search returned HTTP {}", resp.status()));
+        return Err(ServiceRefusal::error("Tavily Search", resp.status()));
     }
     let body = read_bounded_text(resp, MAX_SEARCH_BODY_BYTES).await?;
     let v: serde_json::Value = serde_json::from_str(&body).context("parse Tavily JSON")?;
@@ -585,7 +610,7 @@ async fn search_exa(
         .await
         .context("Exa Search request failed")?;
     if !resp.status().is_success() {
-        return Err(anyhow!("Exa Search returned HTTP {}", resp.status()));
+        return Err(ServiceRefusal::error("Exa Search", resp.status()));
     }
     let body = read_bounded_text(resp, MAX_SEARCH_BODY_BYTES).await?;
     let v: serde_json::Value = serde_json::from_str(&body).context("parse Exa JSON")?;
@@ -738,6 +763,7 @@ async fn search_ddg_html(
     if !resp.status().is_success() {
         return Err(anyhow!("DuckDuckGo returned HTTP {}", resp.status()));
     }
+    let status = resp.status();
     const MAX_DDG_BYTES: usize = 2 * 1024 * 1024;
     let mut buf = Vec::new();
     while let Some(chunk) = resp.chunk().await.context("read DuckDuckGo response")? {
@@ -749,7 +775,87 @@ async fn search_ddg_html(
         buf.extend_from_slice(&chunk);
     }
     let html = String::from_utf8_lossy(&buf);
+    if is_robot_check(status, &html) {
+        return Err(anyhow!(
+            "DuckDuckGo wants to see a person and gave no results"
+        ));
+    }
     Ok(parse_ddg_html(&html, limit))
+}
+
+/// DuckDuckGo often answers a program with a picture puzzle for people. That page counts as a
+/// success by its number (202) and holds no results, so without this it looks like "nothing found".
+pub(crate) fn is_robot_check(status: reqwest::StatusCode, html: &str) -> bool {
+    status == reqwest::StatusCode::ACCEPTED || html.contains("anomaly-modal")
+}
+
+/// A search service answered, but not with results.
+#[derive(Debug)]
+struct ServiceRefusal {
+    service: &'static str,
+    status: reqwest::StatusCode,
+}
+
+impl ServiceRefusal {
+    fn error(service: &'static str, status: reqwest::StatusCode) -> anyhow::Error {
+        anyhow::Error::new(Self { service, status })
+    }
+}
+
+impl std::fmt::Display for ServiceRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} returned HTTP {}", self.service, self.status)
+    }
+}
+
+impl std::error::Error for ServiceRefusal {}
+
+/// Why a key for a search service was not taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchKeyProblem {
+    /// Modesty has no such service.
+    UnknownService,
+    /// The service does not know the key.
+    Refused,
+    /// The key is good, but its searches are used up for now.
+    UsedUp,
+    /// The service could not be reached, or it had trouble of its own.
+    Unreachable,
+}
+
+pub(crate) fn key_problem(err: &anyhow::Error) -> SearchKeyProblem {
+    match err
+        .downcast_ref::<ServiceRefusal>()
+        .map(|r| r.status.as_u16())
+    {
+        // Brave answers 422 to a key that does not have the right form.
+        Some(400 | 401 | 403 | 422) => SearchKeyProblem::Refused,
+        // Tavily has numbers of its own for a used-up plan: 432 and 433.
+        Some(402 | 429 | 432 | 433) => SearchKeyProblem::UsedUp,
+        _ => SearchKeyProblem::Unreachable,
+    }
+}
+
+/// A question that every search service can answer and that says nothing about the user.
+const TRIAL_QUERY: &str = "wikipedia";
+
+/// Tries a key with one real search, before it is stored.
+pub async fn try_search_key(service: &str, key: &str) -> std::result::Result<(), SearchKeyProblem> {
+    let tried = match service {
+        "brave" => search_brave(key, TRIAL_QUERY, 1, None, None).await,
+        "tavily" => search_tavily(key, TRIAL_QUERY, 1, None, None).await,
+        "exa" => search_exa(key, TRIAL_QUERY, 1, None, None).await,
+        _ => return Err(SearchKeyProblem::UnknownService),
+    };
+    tried.map(|_| ()).map_err(|e| key_problem(&e))
+}
+
+/// Who answers a search on this computer right now, or what each service said instead.
+pub async fn try_search(keys: &SearchApiKeys) -> std::result::Result<&'static str, Vec<String>> {
+    match web_search_single_pass(TRIAL_QUERY, 1, None, None, keys).await {
+        (Some((_, provider)), _) => Ok(provider),
+        (None, errors) => Err(errors),
+    }
 }
 
 /// Strip strict search operators (quotes, boolean `OR`/`AND`, parentheses, `site:`/`intitle:`
@@ -814,6 +920,17 @@ pub(crate) fn is_retryable_searxng_error(err: &anyhow::Error) -> bool {
         || msg.contains("ssrf"))
 }
 
+fn nobody_there(err: &anyhow::Error) -> bool {
+    err.chain()
+        .filter_map(|e| e.downcast_ref::<reqwest::Error>())
+        .any(reqwest::Error::is_connect)
+}
+
+/// Told to the model, which passes it on: without a key of its own, search depends on luck.
+pub(crate) const SEARCH_NEEDS_A_KEY: &str = "Web search is not set up on this computer. Tell the \
+     user: open Settings, Abilities, and add a free key for web search. Do not search again \
+     until then; web_fetch still opens pages whose address you know.";
+
 async fn web_search_single_pass(
     q: &str,
     n: usize,
@@ -836,6 +953,11 @@ async fn web_search_single_pass(
                 }
                 Ok(_) => {
                     last_err = Some("SearXNG: 0 results".to_string());
+                }
+                // Most computers have no SearXNG. That is no fault, and waiting won't bring one.
+                Err(e) if keys.searxng_is_a_guess() && nobody_there(&e) => {
+                    last_err = None;
+                    break;
                 }
                 Err(e) => {
                     let retryable = is_retryable_searxng_error(&e);
@@ -962,6 +1084,9 @@ pub(crate) async fn web_search_cascade(
         errors.extend(retry_errs);
     }
 
+    if keys.sources().is_empty() {
+        return Err(anyhow!("{SEARCH_NEEDS_A_KEY} ({})", errors.join("; ")));
+    }
     Err(anyhow!(
         "all web_search providers returned no results ({})",
         errors.join("; ")

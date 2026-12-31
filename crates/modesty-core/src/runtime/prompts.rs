@@ -74,7 +74,7 @@ impl ModestyRuntime {
                 "unsupported memory file: {filename} (allowed: SOUL.md, MEMORY.md, USER.md)"
             );
         }
-        if content.len() > 32 * 1024 {
+        if content.len() > MEMORY_FILE_LIMIT {
             anyhow::bail!("memory file exceeds 32KB limit");
         }
         let dir = self.data_dir_path();
@@ -89,6 +89,72 @@ impl ModestyRuntime {
         }
         std::fs::write(&path, content)?;
         Ok(path)
+    }
+
+    /// Adds lines that the user brought over from another assistant to `MEMORY.md`, all of them or
+    /// none. What is there already is not added again, and the old file is kept in `backups`.
+    pub fn import_memories(&self, from: &str, items: &[String]) -> Result<ImportedMemories> {
+        let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let key = |s: &str| s.trim_start_matches(['-', '*', ' ']).to_lowercase();
+        let old = self.read_memory_file("MEMORY.md");
+        let mut have: std::collections::HashSet<String> =
+            old.lines().map(|l| key(&flat(l))).collect();
+        let (mut lines, mut known) = (Vec::new(), 0);
+        for item in items {
+            let line = self.scrub(&flat(item));
+            let line = crate::truncate_with_ellipsis(line.trim_start_matches(['-', '*', ' ']), 600);
+            // A heading or a prompt section would change how the notes around it are read.
+            let line = line.trim_start_matches('#').trim();
+            if line.is_empty() {
+                continue;
+            }
+            if have.insert(key(line)) {
+                lines.push(format!("- {line}"));
+            } else {
+                known += 1;
+            }
+        }
+        let mut done = ImportedMemories {
+            added: lines.len(),
+            known,
+            always_read: old.len() <= MEMORY_ALWAYS_READ,
+        };
+        if lines.is_empty() {
+            return Ok(done);
+        }
+        let from = crate::truncate_with_ellipsis(flat(from).trim_start_matches('#').trim(), 40);
+        let from = if from.is_empty() {
+            "another assistant"
+        } else {
+            &from
+        };
+        let day = chrono::Local::now().format("%Y-%m-%d");
+        let before = match old.trim_end() {
+            "" => String::new(),
+            text => format!("{text}\n\n"),
+        };
+        let new = format!(
+            "{before}## From {from}, brought over on {day}\n{}\n",
+            lines.join("\n")
+        );
+        if new.len() > MEMORY_FILE_LIMIT {
+            anyhow::bail!(
+                "That is too much at once: there is room for about {} more letters. Choose fewer lines.",
+                MEMORY_FILE_LIMIT.saturating_sub(old.len() + 60)
+            );
+        }
+        if !old.is_empty() {
+            let keep = self.data_dir_path().join("backups");
+            std::fs::create_dir_all(&keep)?;
+            let now = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
+            modesty_secrets::write_atomic_private(
+                &keep.join(format!("MEMORY.md.{now}")),
+                old.as_bytes(),
+            )?;
+        }
+        self.write_memory_file("MEMORY.md", &new)?;
+        done.always_read = new.len() <= MEMORY_ALWAYS_READ;
+        Ok(done)
     }
 
     pub async fn memory_snapshot(&self) -> MemorySnapshot {
@@ -510,7 +576,7 @@ impl ModestyRuntime {
             } else {
                 cap_prompt_section(
                     &memory_clean,
-                    3_072,
+                    MEMORY_ALWAYS_READ,
                     "[... truncated; full text at ~/.modesty/MEMORY.md ...]",
                 )
             };
@@ -1502,6 +1568,21 @@ pub(crate) fn cap_prompt_section(text: &str, max_bytes: usize, pointer: &str) ->
     } else {
         format!("{head}\n{pointer}")
     }
+}
+
+/// The most one memory file may hold.
+pub const MEMORY_FILE_LIMIT: usize = 32 * 1024;
+/// How much of `MEMORY.md` is part of every chat. The rest is read when it is needed.
+pub const MEMORY_ALWAYS_READ: usize = 3_072;
+
+/// What became of lines from another assistant.
+#[derive(Debug, Clone, Copy)]
+pub struct ImportedMemories {
+    pub added: usize,
+    /// Were in the notes already, or came twice.
+    pub known: usize,
+    /// All notes still fit into every chat.
+    pub always_read: bool,
 }
 
 /// Recall-first rule for TIR profiles: `kb_recall` runs inside the engine's streaming turn, so

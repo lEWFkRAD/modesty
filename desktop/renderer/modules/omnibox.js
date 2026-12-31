@@ -293,9 +293,9 @@
           group: 'Guides',
           icon: '⬇',
           title: 'Run Model Setup Wizard',
-          sub: 'Scan hardware, verify Barbatos model packs, and pair mobile app',
+          sub: 'Check this computer, download a model, and pair your phone',
           shortcut: '',
-          search: 'setup wizard install model pack download barbatos hardware qr pairing',
+          search: 'setup wizard install model pack download local llama barbatos hardware qr pairing',
           run: () => window.StudioModules?.SetupWizard?.open?.(),
         },
       ];

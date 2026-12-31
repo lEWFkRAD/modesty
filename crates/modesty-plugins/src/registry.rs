@@ -135,7 +135,7 @@ impl PluginRegistry {
                 .with_context(|| format!("reading {}", manifest_path.display()))?;
             let manifest: PluginManifest = toml::from_str(&text)
                 .with_context(|| format!("parsing {}", manifest_path.display()))?;
-            manifests.push(manifest);
+            manifests.push(manifest.in_data_dir_of(dir));
         }
         manifests.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(manifests)

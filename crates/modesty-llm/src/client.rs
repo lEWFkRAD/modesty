@@ -129,7 +129,8 @@ pub struct BasaltClient {
     pub(crate) http: reqwest::Client,
     pub(crate) external_http: reqwest::Client,
     kernel_token_header: Option<reqwest::header::HeaderValue>,
-    default_tir_header: Option<reqwest::header::HeaderValue>,
+    /// Starts as `config.tir_mode`. Shared by all clones, like the endpoints.
+    tir_mode: Arc<std::sync::RwLock<String>>,
     default_cwd_header: Option<reqwest::header::HeaderValue>,
     tir_worker_header: Option<reqwest::header::HeaderValue>,
     pub(crate) router_keys: Arc<std::sync::RwLock<RouterApiKeys>>,
@@ -190,7 +191,7 @@ impl Clone for BasaltClient {
             http: self.http.clone(),
             external_http: self.external_http.clone(),
             kernel_token_header: self.kernel_token_header.clone(),
-            default_tir_header: self.default_tir_header.clone(),
+            tir_mode: self.tir_mode.clone(),
             default_cwd_header: self.default_cwd_header.clone(),
             tir_worker_header: self.tir_worker_header.clone(),
             router_keys: self.router_keys.clone(),
@@ -241,7 +242,7 @@ impl BasaltClient {
             .map(str::trim)
             .filter(|k| !k.is_empty() && !k.starts_with("secret://"))
             .map(ToString::to_string);
-        let default_tir_header = reqwest::header::HeaderValue::from_str(&config.tir_mode).ok();
+        let tir_mode = Arc::new(std::sync::RwLock::new(config.tir_mode.clone()));
         let default_cwd_header = reqwest::header::HeaderValue::from_str(&config.cwd).ok();
         if config
             .tir_worker
@@ -267,7 +268,7 @@ impl BasaltClient {
             http,
             external_http,
             kernel_token_header,
-            default_tir_header,
+            tir_mode,
             default_cwd_header,
             tir_worker_header,
             router_keys: Arc::new(std::sync::RwLock::new(RouterApiKeys::default())),
@@ -291,6 +292,22 @@ impl BasaltClient {
             *guard = next;
         }
         self.invalidate_status_cache();
+    }
+
+    /// Who runs the tools: the engine itself (`kernel_merge`) or Modesty (`off`). Setup changes
+    /// this together with the base URL when it starts another kind of engine.
+    pub fn set_tir_mode(&self, tir_mode: &str) {
+        if let Ok(mut guard) = self.tir_mode.write() {
+            *guard = tir_mode.trim().to_string();
+        }
+        self.invalidate_status_cache();
+    }
+
+    pub fn tir_mode(&self) -> String {
+        self.tir_mode
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| self.config.tir_mode.clone())
     }
 
     pub fn base_url(&self) -> String {
@@ -369,8 +386,8 @@ impl BasaltClient {
         if let Some(ref kt) = self.kernel_token_header {
             req = req.header("X-Basalt-Kernel-Token", kt.clone());
         }
-        if let Some(ref tir) = self.default_tir_header {
-            req = req.header("X-Basalt-TIR", tir.clone());
+        if let Ok(tir) = reqwest::header::HeaderValue::from_str(&self.tir_mode()) {
+            req = req.header("X-Basalt-TIR", tir);
         }
         if let Some(ref cwd) = self.default_cwd_header {
             req = req.header("X-Basalt-Cwd", cwd.clone());
@@ -452,7 +469,7 @@ impl BasaltClient {
 
     /// Resolve the capability & adaptation profile for `model` under this client's `tir_mode`.
     pub fn model_profile(&self, model: &str) -> ModelProfile {
-        tool_adapt::ModelProfile::from_model_and_tir_mode(model, &self.config.tir_mode)
+        tool_adapt::ModelProfile::from_model_and_tir_mode(model, &self.tir_mode())
     }
 
     /// Override the cloud SSE payload-idle stall timeout (primarily for tests).
@@ -468,7 +485,7 @@ impl BasaltClient {
             http: self.http.clone(),
             external_http: self.external_http.clone(),
             kernel_token_header: self.kernel_token_header.clone(),
-            default_tir_header: self.default_tir_header.clone(),
+            tir_mode: self.tir_mode.clone(),
             default_cwd_header: self.default_cwd_header.clone(),
             tir_worker_header: self.tir_worker_header.clone(),
             router_keys: Arc::clone(&self.router_keys),
@@ -513,7 +530,7 @@ impl BasaltClient {
         let request = self
             .apply_local_auth(self.http.get(self.models_url()))
             .timeout(PROBE_TIMEOUT);
-        let tir_mode = self.config.tir_mode.clone();
+        let tir_mode = self.tir_mode();
         async move {
             let mut models = Vec::new();
             let Ok(resp) = request.send().await else {

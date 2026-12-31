@@ -54,10 +54,15 @@
     return { ok: res.ok, status: res.status, data: data || {}, text };
   }
 
+  // A copy of the list: a screen may draw itself again and mount anew while it is told.
+  function tellScreens() {
+    for (const opts of [...targets.values()]) opts.onChange?.();
+  }
+
   function finished() {
     state.connected = true;
     reset();
-    for (const opts of targets.values()) opts.onChange?.();
+    tellScreens();
   }
 
   async function start(apiFetch) {
@@ -117,18 +122,19 @@
     if (reply?.ok) {
       state.model = reply.data.active_model || FREE_MODEL;
       window.StudioHost?.emit?.('model:changed', { active_model: state.model, thinking_level: reply.data.thinking_level });
-      for (const opts of targets.values()) opts.onChange?.();
+      tellScreens();
     } else {
       state.error = 'Modesty could not switch to the free models. Try again.';
     }
     paintAll();
   }
 
-  function markup(style) {
+  // `needed`: no model fits on this computer, so this is the way to start and not an extra.
+  function markup({ style, needed = false }) {
     const main = style === 'setup' ? 'comm-key-primary' : 'btn-primary nocturne-sm';
     const quiet = style === 'setup' ? 'comm-key-ghost' : 'btn-ghost nocturne-sm';
-    // Setup already has one main button, and connecting is optional there.
-    const offer = style === 'setup' ? quiet : main;
+    // Setup already has one main button, and connecting is optional there unless it is needed.
+    const offer = style === 'setup' && !needed ? quiet : main;
     const button = (act, label, cls, off = false) => `<button type="button" class="${cls}" data-or="${act}"${off ? ' disabled' : ''}>${label}</button>`;
     const error = state.error ? `<p class="or-line or-error" role="alert">${esc(state.error)}</p>` : '';
 
@@ -163,14 +169,16 @@
         : 'OpenRouter is connected.';
     const free = state.model === FREE_MODEL ? '' : button('free', 'Use free models', offer);
     return `
-      <p class="or-line" role="status"><strong>${inUse}</strong> You can switch in the model menu at any time.</p>
+      <p class="or-line" role="status"><strong>${inUse}</strong> ${needed && !isOpenRouter(state.model)
+        ? 'One more step: use its free models, or pick one in the model menu later.'
+        : 'You can switch in the model menu at any time.'}</p>
       <p class="or-line">A new account can make 50 free requests a day. Some free models may learn from what you send; you can turn that off in your OpenRouter settings.</p>
       ${error}
       <div class="or-acts">${free}${button('start', start ? 'Opening...' : 'Sign in again', quiet, start)}</div>`;
   }
 
   function paint(el, opts) {
-    el.innerHTML = markup(opts.style);
+    el.innerHTML = markup(opts);
     const on = (act, fn) => el.querySelector(`[data-or="${act}"]`)?.addEventListener('click', fn);
     on('start', () => start(opts.apiFetch));
     on('reopen', () => openInBrowser(state.url));
@@ -216,7 +224,9 @@
     return 'OpenRouter connected. Pick a model in the model menu.';
   }
 
-  const api = { FREE_MODEL, mount, setStatus, summary, getState: () => ({ ...state }) };
+  const inUse = () => state.connected && isOpenRouter(state.model);
+
+  const api = { FREE_MODEL, mount, setStatus, summary, inUse, getState: () => ({ ...state }) };
   window.StudioModules = window.StudioModules || {};
   window.StudioModules.OpenRouterConnect = api;
 })();

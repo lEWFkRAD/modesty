@@ -13,6 +13,7 @@ members = [
     "crates/modesty-cli",
     "crates/modesty-peer",
     "crates/modesty-relay",
+    "crates/modesty-browser",
     "crates/modesty-desktop",
 ]
 default-members = ["crates/modesty-cli"]

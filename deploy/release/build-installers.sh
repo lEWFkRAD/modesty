@@ -14,10 +14,14 @@
 #   --publish               create the tag and a Gitea release, upload, then download and re-check.
 #                           A tag with a suffix (v1.0.0-rc3) becomes a pre-release.
 #   --skip-macos, --skip-windows, --skip-tests
+#                           With --publish a skipped system is left out of the release, and the
+#                           release says which ones it is for. The tests cannot be left out.
 #
 # A release is still Jeff's call (docs/GOVERNANCE.md): without --publish nothing leaves the machines.
 #
-# Known limits: the MSIX is signed with a throwaway test certificate and the DMG is ad-hoc signed.
+# Signing: each build machine signs with Onyx's real certificate when it has been told which one
+# (remote-macos.sh and deploy/windows/signing.ps1 say how). Otherwise it makes test signatures, which
+# are fine for a release candidate; a final version (no -rc suffix) is not published with them.
 # The MSIX version is <major>.<minor>.<patch>.0 whatever the tag suffix, so one release candidate
 # does not install over another; uninstall the old one first.
 set -Eeuo pipefail
@@ -39,12 +43,25 @@ while [[ $# -gt 0 ]]; do
     --skip-macos) DO_MAC=0; shift ;;
     --skip-windows) DO_WIN=0; shift ;;
     --skip-tests) DO_TESTS=0; shift ;;
-    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
 die() { echo "ERROR: $*" >&2; exit 1; }
+# Programs otherwise carry the full path of every source file, and with it the account name of
+# whoever built them. release_build puts "/build" there instead; no_home_path makes sure of it.
+release_build() {
+  RUSTFLAGS="--remap-path-prefix=$HOME=/build" \
+    CFLAGS="-ffile-prefix-map=$HOME=/build" CXXFLAGS="-ffile-prefix-map=$HOME=/build" \
+    "$@" build --release -p modesty-cli -p modesty-desktop
+}
+no_home_path() {
+  local f
+  for f in "$@"; do
+    if grep -qaF "$HOME" "$f"; then echo "$f still names the folder $HOME"; return 1; fi
+  done
+}
 step() { echo; echo "=== $* ($(date +%H:%M:%S))"; }
 
 [[ "$TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.]+)?$ ]] \
@@ -52,9 +69,12 @@ step() { echo; echo "=== $* ($(date +%H:%M:%S))"; }
 VERSION="${TAG#v}"
 MSIX_VERSION="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}.0"
 PRERELEASE=false; [[ -n "${BASH_REMATCH[4]}" ]] && PRERELEASE=true
-if (( PUBLISH )) && (( ! DO_MAC || ! DO_WIN || ! DO_TESTS )); then
-  die "--publish needs all three platforms and the tests; drop the --skip options"
+if (( PUBLISH )) && (( ! DO_TESTS )); then
+  die "--publish needs the tests; drop --skip-tests"
 fi
+PLATFORMS="Linux"
+if (( DO_MAC )); then PLATFORMS="macOS, $PLATFORMS"; fi
+if (( DO_WIN )); then PLATFORMS="Windows, $PLATFORMS"; fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$WORK/src"
@@ -120,7 +140,8 @@ fi
 step "Building Linux here (log: $LOGS/linux.log)"
 (
   cd "$SRC"
-  nice -n 10 cargo build --release -p modesty-cli -p modesty-desktop
+  release_build nice -n 10 cargo
+  no_home_path target/release/modesty target/release/modesty-desktop
   ./target/release/modesty --version
   ./target/release/modesty-desktop --version
   rm -rf "$WORK/out-linux"
@@ -132,7 +153,10 @@ step "Building Linux here (log: $LOGS/linux.log)"
   diff -rq "$(find "$WORK/smoke" -type d -name renderer | head -1)" desktop/renderer
   "$(find "$WORK/smoke" -type f -name modesty -path '*/bin/*' | head -1)" --version
   sha256sum target/release/modesty target/release/modesty-desktop
-) >"$LOGS/linux.log" 2>&1 || { tail -20 "$LOGS/linux.log"; die "Linux build failed"; }
+# In the background and waited for: directly in front of "||" bash would ignore "set -e" in here, and
+# a failed step would count as fine as long as the last one works.
+) >"$LOGS/linux.log" 2>&1 &
+wait $! || { tail -20 "$LOGS/linux.log"; die "Linux build failed"; }
 echo "Linux installers built."
 
 if (( DO_TESTS )); then
@@ -145,7 +169,8 @@ if (( DO_TESTS )); then
     python3 deploy/windows/store/validate-msix.py
     python3 deploy/windows/store/validate_msix_manifest.py
     python3 -m unittest deploy/test_build_release_manifest.py
-  ) >"$LOGS/tests.log" 2>&1 || { grep -E "FAILED|panicked|^error|Error" "$LOGS/tests.log" | tail -20; die "tests failed"; }
+  ) >"$LOGS/tests.log" 2>&1 &
+  wait $! || { grep -E "FAILED|panicked|^error|Error" "$LOGS/tests.log" | tail -20; die "tests failed"; }
   echo "Tests passed."
 fi
 
@@ -161,6 +186,17 @@ if [[ -n "$win_pid" ]]; then
   else tail -20 "$LOGS/windows.log"; echo "Windows build failed" >&2; failed=1; fi
 fi
 (( failed == 0 )) || die "a platform build failed; nothing was published"
+
+MAC_SIGNING=test WIN_SIGNING=test
+if (( DO_MAC )) && grep -q '^MACOS_SIGNING real' "$LOGS/macos.log"; then MAC_SIGNING=real; fi
+if (( DO_WIN )) && grep -q '^WINDOWS_SIGNING real' "$LOGS/windows.log"; then WIN_SIGNING=real; fi
+echo "Signatures: macOS $MAC_SIGNING, Windows $WIN_SIGNING"
+# A system that is not in this release needs no signature.
+if (( ! DO_MAC )); then MAC_SIGNING=none; fi
+if (( ! DO_WIN )); then WIN_SIGNING=none; fi
+if (( PUBLISH )) && [[ "$PRERELEASE" == false && "$MAC_SIGNING $WIN_SIGNING" == *test* ]]; then
+  die "$TAG is a final version, and people's computers would refuse test signatures; nothing was published"
+fi
 
 step "Collecting installers in $STAGE"
 rm -rf "$STAGE" && mkdir -p "$STAGE"
@@ -178,8 +214,8 @@ fi
 cp "$SRC/target/release/modesty" "$STAGE/modesty-Linux-X64"
 cp "$SRC/target/release/modesty-desktop" "$STAGE/modesty-desktop-Linux-X64"
 if (( DO_MAC )); then
-  scp -q -o BatchMode=yes "$MAC_HOST:$REMOTE_DIR/src/target/release/modesty" "$STAGE/modesty-macOS-ARM64"
-  scp -q -o BatchMode=yes "$MAC_HOST:$REMOTE_DIR/src/target/release/modesty-desktop" "$STAGE/modesty-desktop-macOS-ARM64"
+  scp -q -o BatchMode=yes "$MAC_HOST:$REMOTE_DIR/out/plain/modesty" "$STAGE/modesty-macOS-ARM64"
+  scp -q -o BatchMode=yes "$MAC_HOST:$REMOTE_DIR/out/plain/modesty-desktop" "$STAGE/modesty-desktop-macOS-ARM64"
 fi
 if (( DO_WIN )); then
   scp -q -o BatchMode=yes "$WIN_HOST:$REMOTE_DIR/target/release/modesty.exe" "$STAGE/modesty-Windows-X64.exe"
@@ -209,24 +245,30 @@ fi
 step "Publishing $TAG on Gitea"
 short="$(git -C "$SRC" rev-parse --short "$COMMIT")"
 body_file="$(mktemp)"; trap 'rm -f "$body_file"' EXIT
-TAG="$TAG" COMMIT="$COMMIT" SHORT="$short" PRERELEASE="$PRERELEASE" STAGE="$STAGE" python3 - >"$body_file" <<'PY'
+TAG="$TAG" COMMIT="$COMMIT" SHORT="$short" PRERELEASE="$PRERELEASE" STAGE="$STAGE" \
+  MAC_SIGNING="$MAC_SIGNING" WIN_SIGNING="$WIN_SIGNING" PLATFORMS="$PLATFORMS" python3 - >"$body_file" <<'PY'
 import json, os
 e = os.environ
 sums = open(os.path.join(e["STAGE"], "SHA256SUMS.txt")).read().strip()
 names = [line.split()[-1] for line in sums.splitlines()]
+notes = []
+if e["WIN_SIGNING"] == "test":
+    notes.append("The Windows programs are not signed and the MSIX has a test signature.")
+if e["MAC_SIGNING"] == "test":
+    notes.append("The macOS app has a test signature and was not checked by Apple.")
+if e["PRERELEASE"] == "true" and e["WIN_SIGNING"] != "none":
+    notes.append("The MSIX has the same version in every release candidate, so uninstall an older one first.")
 body = (
     f"## Modesty Desktop {e['TAG']}\n\n"
     f"Built from `main` at `{e['SHORT']}` on our own machines (deploy/release/build-installers.sh).\n\n"
     "### Files\n"
     + "".join(f"- `{n}`\n" for n in names)
-    + "\nThe Windows MSIX is test-signed with a placeholder certificate, and its package version does "
-    "not change between release candidates, so uninstall an older one first. The macOS DMG is ad-hoc "
-    "signed and not notarized.\n\n"
-    f"### SHA-256\n```text\n{sums}\n```\n"
+    + "\n" + (" ".join(notes) + "\n\n" if notes else "")
+    + f"### SHA-256\n```text\n{sums}\n```\n"
 )
 print(json.dumps({
     "tag_name": e["TAG"], "target_commitish": e["COMMIT"],
-    "name": f"Modesty Desktop {e['TAG']} (Windows, macOS, Linux)",
+    "name": f"Modesty Desktop {e['TAG']} ({e['PLATFORMS']})",
     "body": body, "draft": False, "prerelease": e["PRERELEASE"] == "true",
 }))
 PY

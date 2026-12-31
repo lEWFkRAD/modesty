@@ -247,13 +247,16 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Be the plugin that lets Modesty use a browser. The gateway starts this itself.
+    #[command(name = modesty_browser::SUBCOMMAND, hide = true)]
+    BrowserMcp,
     /// List discovered plugin manifests and active MCP tools
     Plugins,
     /// List built-in personas (mirroring Hermes profiles)
     Personas,
     /// List available backend models and active thinking level
     Models,
-    /// Inspect hardware, select and verify a Barbatos model pack, and configure local inference
+    /// Inspect hardware, download a model that fits, and set it up on this computer
     Setup(setup::SetupArgs),
     /// Check for, install, or publish Modesty updates (bare `modesty update` pulls latest build from GitHub)
     Update {
@@ -688,6 +691,15 @@ async fn build_runtime(
     }
 
     Ok((runtime, data_dir))
+}
+
+/// The terminal app works without the gateway, so it looks after the local model itself.
+async fn run_tui_with_engine(runtime: Arc<ModestyRuntime>, session: Option<String>) -> Result<()> {
+    let engine = Arc::new(modesty_core::EngineSupervisor::new());
+    tokio::spawn(engine.clone().keep_managed_engine_running(runtime.clone()));
+    let result = run_tui(runtime, session).await;
+    engine.shut_down().await;
+    result
 }
 
 fn cmd_personas() -> Result<()> {
@@ -2369,6 +2381,13 @@ fn main() -> Result<()> {
         return jobs_worker::run_from_args(&raw_args[2..]);
     }
 
+    if raw_args.get(1).map(String::as_str) == Some(modesty_core::ENGINE_GUARD_COMMAND) {
+        std::process::exit(modesty_core::run_engine_guard(&raw_args[2..])?);
+    }
+    if let Ok(program) = std::env::current_exe() {
+        modesty_core::set_engine_guard_program(program);
+    }
+
     let cli = Cli::parse();
 
     // Pure synchronous subcommands: zero Tokio threads, zero TLS/plugin overhead
@@ -2433,11 +2452,11 @@ fn main() -> Result<()> {
     match cli.command.clone() {
         None => tui_rt()?.block_on(async {
             let (runtime, _dir) = build_runtime(&cli, PluginLoad::Background).await?;
-            run_tui(runtime, None).await
+            run_tui_with_engine(runtime, None).await
         }),
         Some(Command::Tui { session }) => tui_rt()?.block_on(async {
             let (runtime, _dir) = build_runtime(&cli, PluginLoad::Background).await?;
-            run_tui(runtime, session).await
+            run_tui_with_engine(runtime, session).await
         }),
         Some(Command::Ask {
             prompt,
@@ -2478,8 +2497,13 @@ fn main() -> Result<()> {
         Some(Command::Models) => current_thread_rt()?.block_on(cmd_models(&cli)),
         Some(Command::Setup(args)) => current_thread_rt()?.block_on(async {
             let cfg = load_config(&cli)?;
-            setup::run_setup_cmd(&cfg, args).await
+            setup::run_setup_cmd(&cfg, args, passphrase(&cli)).await
         }),
+        Some(Command::BrowserMcp) => {
+            let cfg = load_config(&cli)?;
+            let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
+            current_thread_rt()?.block_on(modesty_browser::serve_stdio(data_dir))
+        }
         Some(Command::Plugins) => current_thread_rt()?.block_on(async {
             let (runtime, _dir) = build_runtime(&cli, PluginLoad::WaitForAll).await?;
             cmd_plugins(&runtime).await

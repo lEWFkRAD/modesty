@@ -66,7 +66,7 @@ test('messages can go to other Modestys and people, never to myself or my own Mo
 
 test('small labels', () => {
   const F = load();
-  assert.equal(F.initial(' robin'), 'S');
+  assert.equal(F.initial(' nadia'), 'N');
   assert.equal(F.initial(''), '?');
   assert.equal(F.ageLabel(5), 'just now');
   assert.equal(F.ageLabel(600), '10 min');

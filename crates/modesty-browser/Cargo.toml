@@ -1,0 +1,21 @@
+[package]
+name = "modesty-browser"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+dirs.workspace = true
+url.workspace = true
+tokio-tungstenite = "0.29"
+modesty-effects = { path = "../modesty-effects" }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

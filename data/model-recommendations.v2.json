@@ -1,0 +1,239 @@
+{
+  "schema_version": 2,
+  "dataset_version": "2026.12.28.1",
+  "updated_at": "2026-12-28T00:00:00Z",
+  "hf_repo": "unsloth/Qwen3.8-27B-GGUF",
+  "packs": [
+    {
+      "pack_id": "qwen3.8-27b-q4-k-m",
+      "display_name": "Qwen3.8 27B",
+      "family": "qwen3",
+      "engine": "llama_cpp",
+      "served_model_id": "qwen3.8-27b",
+      "hf_repo": "unsloth/Qwen3.8-27B-GGUF",
+      "hf_revision": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+      "hf_subpath": "Qwen3.8-27B-UD-Q4_K_M.gguf",
+      "filename": "Qwen3.8-27B-UD-Q4_K_M.gguf",
+      "sha256": "1bce504dfecd84153666928a41d8a66706f0158d3a317bc5196b72819d7dc529",
+      "size_bytes": 16564259744,
+      "vision": {
+        "hf_subpath": "mmproj-BF16.gguf",
+        "filename": "Qwen3.8-27B-mmproj-BF16.gguf",
+        "sha256": "83ee4f4f205fa514161778c41df1ea14144faa0f713510893b63c2395f5c2d53",
+        "size_bytes": 931146432
+      },
+      "llama": {
+        "context_tokens": 65536,
+        "parallel_chats": 1,
+        "cache_type": "q8_0"
+      },
+      "min_vram_gib": 23.0,
+      "min_unified_gib": 36.0,
+      "min_ram_gib": 16.0,
+      "min_disk_gib": 22.0,
+      "backends": [
+        "cuda",
+        "metal"
+      ],
+      "speed_label": "Fast",
+      "quality_label": "Best",
+      "plain_note": "The strongest model here. It needs a card with 24 GB, holds long chats and can look at pictures.",
+      "status": "candidate"
+    },
+    {
+      "pack_id": "qwen3.8-27b-q3-k-xl",
+      "display_name": "Qwen3.8 27B (smaller)",
+      "family": "qwen3",
+      "engine": "llama_cpp",
+      "served_model_id": "qwen3.8-27b",
+      "hf_repo": "unsloth/Qwen3.8-27B-GGUF",
+      "hf_revision": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+      "hf_subpath": "Qwen3.8-27B-UD-Q3_K_XL.gguf",
+      "filename": "Qwen3.8-27B-UD-Q3_K_XL.gguf",
+      "sha256": "7b20f0679da6f5c6ec7971e241630f44fe1e123e5c99bfea90c433268b355723",
+      "size_bytes": 13146393504,
+      "vision": {
+        "hf_subpath": "mmproj-BF16.gguf",
+        "filename": "Qwen3.8-27B-mmproj-BF16.gguf",
+        "sha256": "83ee4f4f205fa514161778c41df1ea14144faa0f713510893b63c2395f5c2d53",
+        "size_bytes": 931146432
+      },
+      "llama": {
+        "context_tokens": 32768,
+        "parallel_chats": 1,
+        "cache_type": "q8_0",
+        "vision_on_cpu": true
+      },
+      "min_vram_gib": 15.5,
+      "min_unified_gib": 32.0,
+      "min_ram_gib": 16.0,
+      "min_disk_gib": 19.0,
+      "backends": [
+        "cuda",
+        "metal"
+      ],
+      "speed_label": "Fast",
+      "quality_label": "Very good",
+      "plain_note": "The same model, packed tighter so it fits a 16 GB card. It can look at pictures, but reads them more slowly.",
+      "status": "candidate"
+    },
+    {
+      "pack_id": "gemma-4-12b-qat-q4",
+      "display_name": "Gemma 4 12B",
+      "family": "gemma4",
+      "engine": "llama_cpp",
+      "served_model_id": "gemma-4-12b",
+      "hf_repo": "google/gemma-4-12B-it-qat-q4_0-gguf",
+      "hf_revision": "29d097773436b69ff9feafd636ab4cf873786537",
+      "hf_subpath": "gemma-4-12b-it-qat-q4_0.gguf",
+      "filename": "gemma-4-12b-it-qat-q4_0.gguf",
+      "sha256": "93567e57a8fe10b23569b9d9ec38cd005deedf71e29477c421a4b83f418a538b",
+      "size_bytes": 6975879296,
+      "vision": {
+        "hf_subpath": "mmproj-gemma-4-12b-it-qat-q4_0.gguf",
+        "filename": "mmproj-gemma-4-12b-it-qat-q4_0.gguf",
+        "sha256": "cb018338a7538a9814d994bfe54644c71eb7ed54e31eae2f721e45fd3c260da7",
+        "size_bytes": 175115616
+      },
+      "llama": {
+        "context_tokens": 65536,
+        "parallel_chats": 1,
+        "cache_type": "f16"
+      },
+      "min_vram_gib": 11.0,
+      "min_unified_gib": 16.0,
+      "min_ram_gib": 8.0,
+      "min_disk_gib": 11.0,
+      "backends": [
+        "cuda",
+        "metal"
+      ],
+      "speed_label": "Very fast",
+      "quality_label": "Good",
+      "plain_note": "Small and quick. A good fit for 12 GB cards and Macs with 16 GB or more, and it can look at pictures.",
+      "status": "candidate"
+    }
+  ],
+  "hardware_tiers": [
+    {
+      "tier_id": "nvidia-24g",
+      "vendor": "nvidia",
+      "mem_class": "dedicated",
+      "arch_tags": [],
+      "gpu_patterns": [],
+      "vram_gib_min": 23.0,
+      "vram_gib_max": 512.0,
+      "mac_silicon_tiers": [],
+      "barbatos_profile_id": null,
+      "recommended_pack_ids": [
+        "qwen3.8-27b-q4-k-m"
+      ],
+      "tier_note": "NVIDIA cards with 24 GB or more run the strongest model with long chats."
+    },
+    {
+      "tier_id": "nvidia-16g",
+      "vendor": "nvidia",
+      "mem_class": "dedicated",
+      "arch_tags": [],
+      "gpu_patterns": [],
+      "vram_gib_min": 15.5,
+      "vram_gib_max": 22.9,
+      "mac_silicon_tiers": [],
+      "barbatos_profile_id": null,
+      "recommended_pack_ids": [
+        "qwen3.8-27b-q3-k-xl"
+      ],
+      "tier_note": "NVIDIA cards with 16 GB run the 27B model with shorter chats."
+    },
+    {
+      "tier_id": "nvidia-12g",
+      "vendor": "nvidia",
+      "mem_class": "dedicated",
+      "arch_tags": [],
+      "gpu_patterns": [],
+      "vram_gib_min": 11.0,
+      "vram_gib_max": 15.4,
+      "mac_silicon_tiers": [],
+      "barbatos_profile_id": null,
+      "recommended_pack_ids": [
+        "gemma-4-12b-qat-q4"
+      ],
+      "tier_note": "NVIDIA cards with 12 GB run the small, quick model."
+    },
+    {
+      "tier_id": "nvidia-shared",
+      "vendor": "nvidia",
+      "mem_class": "unified",
+      "arch_tags": [],
+      "gpu_patterns": [],
+      "vram_gib_min": 36.0,
+      "vram_gib_max": 512.0,
+      "mac_silicon_tiers": [],
+      "barbatos_profile_id": null,
+      "recommended_pack_ids": [
+        "qwen3.8-27b-q4-k-m"
+      ],
+      "tier_note": "DGX Spark has enough shared memory for the strongest model."
+    },
+    {
+      "tier_id": "apple-36g",
+      "vendor": "apple",
+      "mem_class": "unified",
+      "arch_tags": [],
+      "gpu_patterns": [],
+      "vram_gib_min": 36.0,
+      "vram_gib_max": 1024.0,
+      "mac_silicon_tiers": [],
+      "barbatos_profile_id": null,
+      "recommended_pack_ids": [
+        "qwen3.8-27b-q4-k-m"
+      ],
+      "tier_note": "Macs with 36 GB or more run the strongest model with long chats."
+    },
+    {
+      "tier_id": "apple-32g",
+      "vendor": "apple",
+      "mem_class": "unified",
+      "arch_tags": [],
+      "gpu_patterns": [],
+      "vram_gib_min": 32.0,
+      "vram_gib_max": 35.9,
+      "mac_silicon_tiers": [],
+      "barbatos_profile_id": null,
+      "recommended_pack_ids": [
+        "qwen3.8-27b-q3-k-xl"
+      ],
+      "tier_note": "Macs with 32 GB run the 27B model with shorter chats."
+    },
+    {
+      "tier_id": "apple-16g",
+      "vendor": "apple",
+      "mem_class": "unified",
+      "arch_tags": [],
+      "gpu_patterns": [],
+      "vram_gib_min": 16.0,
+      "vram_gib_max": 31.9,
+      "mac_silicon_tiers": [],
+      "barbatos_profile_id": null,
+      "recommended_pack_ids": [
+        "gemma-4-12b-qat-q4"
+      ],
+      "tier_note": "Macs with 16 to 24 GB run the small, quick model."
+    },
+    {
+      "tier_id": "no-local-model",
+      "vendor": "any",
+      "mem_class": "cpu",
+      "arch_tags": [],
+      "gpu_patterns": [],
+      "vram_gib_min": 0.0,
+      "vram_gib_max": 1024.0,
+      "mac_silicon_tiers": [],
+      "barbatos_profile_id": null,
+      "recommended_pack_ids": [
+        "gemma-4-12b-qat-q4"
+      ],
+      "tier_note": "This computer is too small for a local model."
+    }
+  ]
+}

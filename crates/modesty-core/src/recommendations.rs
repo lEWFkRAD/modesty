@@ -1,7 +1,7 @@
 //! MOD-872: Maintained model recommendation dataset, weekly Wi-Fi refresh,
 //! offline fallback, and hardware-to-pack compatibility evaluation.
 //!
-//! Ships a compiled copy of `data/model-recommendations.v1.json` as baseline,
+//! Ships a compiled copy of `data/model-recommendations.v2.json` as baseline,
 //! refreshes atomically over unmetered networks (weekly by default, no accounts
 //! or subscriptions), and operates cleanly offline on the last fetched copy.
 
@@ -21,7 +21,7 @@ use crate::config::DEFAULT_RECOMMENDATIONS_URL;
 use crate::hardware::{GpuProbe, HardwareProfileProbe};
 
 pub const BUNDLED_RECOMMENDATIONS_JSON: &str =
-    include_str!("../../../data/model-recommendations.v1.json");
+    include_str!("../../../data/model-recommendations.v2.json");
 pub const WEEKLY_REFRESH_SECS: u64 = 604_800;
 
 const RECOMMENDATIONS_FILE: &str = "model-recommendations.json";
@@ -30,17 +30,86 @@ const ENV_RECOMMENDATIONS_URL: &str = "MODESTY_RECOMMENDATIONS_URL";
 const ENV_NETWORK_METERED: &str = "MODESTY_NETWORK_METERED";
 const ENV_OFFLINE: &str = "MODESTY_OFFLINE";
 
+/// The version this build reads. Version 1 only knew Barbatos packs, and builds from that time
+/// refuse version 2 and keep the list they were built with.
+pub const DATASET_SCHEMA_VERSION: u32 = 2;
+
+/// The program that runs a model.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineKind {
+    #[default]
+    Barbatos,
+    LlamaCpp,
+}
+
+impl EngineKind {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Barbatos => "Barbatos",
+            Self::LlamaCpp => "llama.cpp",
+        }
+    }
+}
+
+/// How llama.cpp keeps the chat in memory: in full, or compressed to about half.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum CacheType {
+    #[serde(rename = "f16")]
+    F16,
+    #[serde(rename = "q8_0")]
+    Q8_0,
+}
+
+/// All that the model list may decide about how llama.cpp runs. The list comes from the
+/// network, so this holds plain values with limits and never a piece of a command line.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LlamaSettings {
+    pub context_tokens: u32,
+    pub parallel_chats: u8,
+    pub cache_type: CacheType,
+    /// Read pictures on the processor, which leaves more graphics memory for the chat.
+    #[serde(default)]
+    pub vision_on_cpu: bool,
+}
+
+/// A second file that belongs to a model, such as the part that reads pictures.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PackFile {
+    pub hf_subpath: String,
+    pub filename: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RecommendationPack {
     pub pack_id: String,
     pub display_name: String,
     pub family: String,
+    #[serde(default)]
+    pub engine: EngineKind,
+    /// Only for Barbatos packs.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub barbatos_arch: String,
     pub served_model_id: String,
+    /// The Hugging Face repo of this pack, if it is not the one of the whole dataset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hf_repo: Option<String>,
+    /// The commit the files are taken from, so a changed repo cannot change what is installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hf_revision: Option<String>,
     pub hf_subpath: String,
     pub filename: String,
     pub sha256: String,
     pub size_bytes: u64,
+    /// The part that lets the model look at pictures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision: Option<PackFile>,
+    /// Only for llama.cpp packs, and required there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llama: Option<LlamaSettings>,
     pub min_vram_gib: f64,
     /// Minimum memory on machines where the CPU and GPU share one pool. Falls
     /// back to `min_vram_gib` and `min_ram_gib` when unset.
@@ -55,6 +124,14 @@ pub struct RecommendationPack {
     pub quality_label: String,
     pub plain_note: String,
     pub status: String,
+}
+
+impl RecommendationPack {
+    /// The size of all files of this pack together.
+    pub fn download_bytes(&self) -> u64 {
+        let vision = self.vision.as_ref().map_or(0, |file| file.size_bytes);
+        self.size_bytes.saturating_add(vision)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -147,14 +224,14 @@ pub struct RecommendationReport {
 /// Parse the bundled recommendation dataset shipped with the binary.
 pub fn load_bundled_dataset() -> Result<RecommendationDataset> {
     let dataset: RecommendationDataset = serde_json::from_str(BUNDLED_RECOMMENDATIONS_JSON)
-        .context("failed to parse bundled model-recommendations.v1.json")?;
+        .context("failed to parse bundled model-recommendations.v2.json")?;
     validate_dataset(&dataset)?;
     Ok(dataset)
 }
 
 /// Validate dataset schema invariants before trusting or caching any downloaded payload.
 pub fn validate_dataset(dataset: &RecommendationDataset) -> Result<()> {
-    if dataset.schema_version != 1 {
+    if dataset.schema_version != DATASET_SCHEMA_VERSION {
         bail!(
             "unsupported recommendation dataset schema_version: {}",
             dataset.schema_version
@@ -189,7 +266,6 @@ pub fn validate_dataset(dataset: &RecommendationDataset) -> Result<()> {
             bail!("duplicate pack_id: {}", pack.pack_id);
         }
         if pack.display_name.trim().is_empty()
-            || pack.barbatos_arch.trim().is_empty()
             || pack.served_model_id.trim().is_empty()
             || pack.hf_subpath.trim().is_empty()
             || pack.filename.trim().is_empty()
@@ -209,6 +285,13 @@ pub fn validate_dataset(dataset: &RecommendationDataset) -> Result<()> {
         {
             bail!("pack {} contains unsafe path segments", pack.pack_id);
         }
+        match pack.engine {
+            EngineKind::Barbatos if pack.barbatos_arch.trim().is_empty() => {
+                bail!("Barbatos pack {} has no barbatos_arch", pack.pack_id)
+            }
+            EngineKind::Barbatos => {}
+            EngineKind::LlamaCpp => validate_llama_pack(pack)?,
+        }
         if pack.size_bytes == 0 || pack.backends.is_empty() {
             bail!(
                 "pack {} must specify size_bytes > 0 and backends",
@@ -222,8 +305,7 @@ pub fn validate_dataset(dataset: &RecommendationDataset) -> Result<()> {
         if !valid_status {
             bail!("pack {} has invalid status '{}'", pack.pack_id, pack.status);
         }
-        let is_hex_64 =
-            pack.sha256.len() == 64 && pack.sha256.bytes().all(|b| b.is_ascii_hexdigit());
+        let is_hex_64 = is_sha256(&pack.sha256);
         if pack.status == "verified" && !is_hex_64 {
             bail!(
                 "verified pack {} must pin a 64-char sha256 digest",
@@ -253,6 +335,72 @@ pub fn validate_dataset(dataset: &RecommendationDataset) -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+fn is_sha256(raw: &str) -> bool {
+    raw.len() == 64 && raw.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A llama.cpp pack comes from somebody else's repo, so every file needs its checksum and the
+/// repo its commit, whatever the status of the pack says.
+fn validate_llama_pack(pack: &RecommendationPack) -> Result<()> {
+    let id = &pack.pack_id;
+    let Some(ref settings) = pack.llama else {
+        bail!("llama.cpp pack {id} has no llama settings");
+    };
+    if !(4_096..=262_144).contains(&settings.context_tokens) {
+        bail!("llama.cpp pack {id} has a context outside 4096 to 262144 tokens");
+    }
+    if !(1..=8).contains(&settings.parallel_chats) {
+        bail!("llama.cpp pack {id} must allow 1 to 8 chats at once");
+    }
+    let pinned = pack
+        .hf_revision
+        .as_deref()
+        .is_some_and(|r| r.len() == 40 && r.bytes().all(|b| b.is_ascii_hexdigit()));
+    if !pinned {
+        bail!("llama.cpp pack {id} must name the full commit of its repo");
+    }
+    if pack.hf_repo.is_none() {
+        bail!("llama.cpp pack {id} must name its Hugging Face repo");
+    }
+    let id_is_plain = pack
+        .served_model_id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    if !id_is_plain || pack.served_model_id.starts_with('-') {
+        bail!("llama.cpp pack {id} has an unusable served_model_id");
+    }
+    let model = PackFile {
+        hf_subpath: pack.hf_subpath.clone(),
+        filename: pack.filename.clone(),
+        sha256: pack.sha256.clone(),
+        size_bytes: pack.size_bytes,
+    };
+    for file in std::iter::once(&model).chain(pack.vision.as_ref()) {
+        let plain_name = !file.filename.starts_with(['-', '.'])
+            && file
+                .filename
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+        if !plain_name || !file.filename.ends_with(".gguf") {
+            bail!("llama.cpp pack {id} has an unusable file name");
+        }
+        if !is_sha256(&file.sha256) || file.size_bytes == 0 {
+            bail!(
+                "llama.cpp pack {id} must pin the size and sha256 of {}",
+                file.filename
+            );
+        }
+    }
+    if pack
+        .vision
+        .as_ref()
+        .is_some_and(|v| v.filename == pack.filename)
+    {
+        bail!("llama.cpp pack {id} uses one file name twice");
+    }
     Ok(())
 }
 
@@ -623,9 +771,10 @@ fn describe_no_fit(dataset: &RecommendationDataset) -> Option<String> {
         (false, false) => format!("{:.0} GB of system memory", smallest.min_ram_gib),
     };
     Some(format!(
-        "No downloadable model pack fits this machine. The smallest pack needs {:.0} GB of free \
-         disk space and {needs}. You can still use Modesty: connect it to another \
-         OpenAI-compatible server in Settings, or connect Modesty Pro.",
+        "No model fits on this computer, so Modesty needs one over the internet. Connect \
+         OpenRouter, where some models are free, or Modesty Pro. To run a model right here, \
+         a computer needs {:.0} GB of free disk space and {needs}. Another OpenAI-compatible \
+         server works too: add it in Settings.",
         smallest.min_disk_gib
     ))
 }
@@ -811,7 +960,7 @@ pub fn evaluate_hardware_recommendations(
         };
 
         let size_gib =
-            ((pack.size_bytes as f64 / (1024.0 * 1024.0 * 1024.0)) * 10.0).round() / 10.0;
+            ((pack.download_bytes() as f64 / (1024.0 * 1024.0 * 1024.0)) * 10.0).round() / 10.0;
         evaluated.push(PackRecommendation {
             pack: pack.clone(),
             compatible,
@@ -856,12 +1005,22 @@ pub fn evaluate_hardware_recommendations(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::hardware::{tests::env_lock, CpuProbe, DiskProbe, GpuProbe, RamProbe};
     use std::path::PathBuf;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    /// The list from the time when setup only installed Barbatos packs. It is no longer
+    /// shipped, but its packs still have to work.
+    pub(crate) fn barbatos_dataset() -> RecommendationDataset {
+        let dataset =
+            serde_json::from_str(include_str!("../testdata/barbatos-recommendations.json"))
+                .unwrap();
+        validate_dataset(&dataset).unwrap();
+        dataset
+    }
 
     async fn spawn_mock_dataset_server(
         body: String,
@@ -869,7 +1028,7 @@ mod tests {
     ) -> (String, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let url = format!("http://{addr}/model-recommendations.v1.json");
+        let url = format!("http://{addr}/model-recommendations.v2.json");
         let etag_owned = etag.to_string();
 
         let handle = tokio::spawn(async move {
@@ -904,26 +1063,83 @@ mod tests {
     }
 
     #[test]
-    fn bundled_dataset_validates_and_includes_muse_glimmer_and_qwen4() {
+    fn bundled_dataset_offers_llama_cpp_models_that_can_look_at_pictures() {
         let ds = load_bundled_dataset().unwrap();
-        assert_eq!(ds.hf_repo, "lEWFkRAD/Barbatos-Packs");
-        assert!(ds.packs.iter().any(|p| p.family == "muse_glimmer"));
-        assert!(ds.packs.iter().any(|p| p.family == "qwen4"));
+        assert_eq!(ds.packs.len(), 3);
+        for pack in &ds.packs {
+            assert_eq!(pack.engine, EngineKind::LlamaCpp, "{}", pack.pack_id);
+            assert!(pack.vision.is_some(), "{}", pack.pack_id);
+            assert!(!pack.plain_note.contains('\u{2014}'));
+            // The disk check has to leave room for both files.
+            let needed = pack.download_bytes() as f64 / (1024.0 * 1024.0 * 1024.0);
+            assert!(pack.min_disk_gib > needed + 1.0, "{}", pack.pack_id);
+        }
         // Bonsai is retired. Nothing in the shipped dataset may offer or mention it.
         assert!(!BUNDLED_RECOMMENDATIONS_JSON
             .to_ascii_lowercase()
             .contains("bonsai"));
-        for p in &ds.packs {
-            assert!(!p.plain_note.contains('\u{2014}'));
+        for tier in &ds.hardware_tiers {
+            assert!(!tier.tier_note.contains('\u{2014}'));
         }
-        for t in &ds.hardware_tiers {
-            assert!(!t.tier_note.contains('\u{2014}'));
+        assert!(barbatos_dataset()
+            .packs
+            .iter()
+            .all(|pack| pack.engine == EngineKind::Barbatos));
+    }
+
+    #[test]
+    fn llama_packs_need_pinned_files_and_plain_settings() {
+        let good = load_bundled_dataset().unwrap();
+        type Break = fn(&mut RecommendationPack);
+        let broken: [(&str, Break); 15] = [
+            ("no settings", |p| p.llama = None),
+            ("tiny context", |p| {
+                p.llama.as_mut().unwrap().context_tokens = 512
+            }),
+            ("huge context", |p| {
+                p.llama.as_mut().unwrap().context_tokens = 1 << 30;
+            }),
+            ("no chats", |p| p.llama.as_mut().unwrap().parallel_chats = 0),
+            ("branch, not commit", |p| {
+                p.hf_revision = Some("main".into())
+            }),
+            ("short commit", |p| p.hf_revision = Some("4af51b3".into())),
+            ("no commit", |p| p.hf_revision = None),
+            ("no repo", |p| p.hf_repo = None),
+            ("model id is a flag", |p| {
+                p.served_model_id = "--host".into()
+            }),
+            ("model id with a space", |p| {
+                p.served_model_id = "a --host 0.0.0.0".into();
+            }),
+            ("file name is a flag", |p| p.filename = "-m.gguf".into()),
+            ("not a model file", |p| p.filename = "model.exe".into()),
+            ("model without checksum", |p| p.sha256 = "pending".into()),
+            ("pictures without checksum", |p| {
+                p.vision.as_mut().unwrap().sha256 = String::new();
+            }),
+            ("one name twice", |p| {
+                p.vision.as_mut().unwrap().filename = p.filename.clone();
+            }),
+        ];
+        for (what, break_it) in broken {
+            let mut ds = good.clone();
+            break_it(&mut ds.packs[0]);
+            assert!(validate_dataset(&ds).is_err(), "accepted: {what}");
         }
+        // The list may not smuggle in settings this build does not know.
+        let extra =
+            r#"{"context_tokens":8192,"parallel_chats":1,"cache_type":"f16","args":["--host"]}"#;
+        assert!(serde_json::from_str::<LlamaSettings>(extra).is_err());
+        assert!(
+            serde_json::from_str::<LlamaSettings>(&extra.replace(r#","args":["--host"]"#, ""))
+                .is_ok()
+        );
     }
 
     #[test]
     fn evaluate_recommendations_across_hardware_profiles() {
-        let ds = load_bundled_dataset().unwrap();
+        let ds = barbatos_dataset();
 
         // 1. Blackwell RTX PRO 6000 96 GB -> both Muse Glimmer and Qwen4 compatible & recommended
         let rtx_pro_6000 = HardwareProfileProbe {
@@ -1097,17 +1313,16 @@ mod tests {
             Some("cpu-low-vram-fallback")
         );
         assert!(report_cpu.packs.iter().all(|r| !r.compatible));
-        assert_eq!(
-            report_cpu.no_fit_message.as_deref(),
-            Some(EXPECTED_NO_FIT_MESSAGE)
-        );
+        assert!(report_cpu
+            .no_fit_message
+            .is_some_and(|m| m.contains("needs 20 GB of free disk space")));
     }
 
-    const EXPECTED_NO_FIT_MESSAGE: &str = "No downloadable model pack fits this machine. The \
-        smallest pack needs 20 GB of free disk space and either an NVIDIA card with at least 10 GB \
-        of memory plus 16 GB of system memory, or an Apple Silicon Mac with at least 24 GB. You \
-        can still use Modesty: connect it to another OpenAI-compatible server in Settings, or \
-        connect Modesty Pro.";
+    const EXPECTED_NO_FIT_MESSAGE: &str = "No model fits on this computer, so Modesty needs one \
+        over the internet. Connect OpenRouter, where some models are free, or Modesty Pro. To run \
+        a model right here, a computer needs 11 GB of free disk space and either an NVIDIA card \
+        with at least 11 GB of memory plus 8 GB of system memory, or an Apple Silicon Mac with at \
+        least 16 GB. Another OpenAI-compatible server works too: add it in Settings.";
 
     fn probe_with_gpu(
         name: &str,
@@ -1162,13 +1377,11 @@ mod tests {
                 500,
             ),
             probe_with_gpu("NVIDIA GeForce RTX 3070", "sm_86", None, 8, 32, 500),
+            probe_with_gpu("NVIDIA GeForce RTX 3080", "sm_86", None, 10, 32, 500),
             // Enough graphics memory, but too little system memory or disk space.
-            probe_with_gpu("NVIDIA GeForce RTX 3080", "sm_86", None, 10, 8, 500),
+            probe_with_gpu("NVIDIA GeForce RTX 3060", "sm_86", None, 12, 4, 500),
             probe_with_gpu("NVIDIA GeForce RTX 4090", "sm_89", None, 24, 64, 10),
-            // Macs share one memory pool, so 16 and 18 GB models stay below the 24 GB minimum.
-            probe_with_gpu("Apple M1", "apple_m1", Some("m1"), 16, 16, 500),
-            probe_with_gpu("Apple M4", "apple_m4", Some("m4"), 16, 16, 500),
-            probe_with_gpu("Apple M3 Pro", "apple_m3", Some("m3_pro"), 18, 18, 500),
+            probe_with_gpu("Apple M1", "apple_m1", Some("m1"), 8, 8, 500),
         ];
         for probe in &too_small {
             let report = evaluate_hardware_recommendations(probe, &ds);
@@ -1181,19 +1394,33 @@ mod tests {
             );
         }
 
+        let (small, tight, large) = (
+            "gemma-4-12b-qat-q4",
+            "qwen3.8-27b-q3-k-xl",
+            "qwen3.8-27b-q4-k-m",
+        );
+        let nvidia = |name, tag, gib| probe_with_gpu(name, tag, None, gib, 32, 500);
+        let mac = |name, tag, tier, gib| probe_with_gpu(name, tag, Some(tier), gib, gib, 500);
         let big_enough = [
-            probe_with_gpu("NVIDIA GeForce RTX 3080", "sm_86", None, 10, 32, 500),
-            probe_with_gpu("NVIDIA GeForce RTX 4070", "sm_89", None, 12, 32, 500),
-            probe_with_gpu("Apple M2", "apple_m2", Some("m2"), 24, 24, 500),
-            probe_with_gpu("Apple M4", "apple_m4", Some("m4"), 24, 24, 500),
+            (nvidia("NVIDIA GeForce GTX 1080 Ti", "sm_61", 11), small),
+            (nvidia("NVIDIA GeForce RTX 4070", "sm_89", 12), small),
+            (nvidia("NVIDIA GeForce RTX 5080", "sm_120", 16), tight),
+            (nvidia("NVIDIA RTX A4500", "sm_86", 20), tight),
+            (nvidia("NVIDIA GeForce RTX 4090", "sm_89", 24), large),
+            (nvidia("NVIDIA GeForce RTX 5090", "sm_120", 32), large),
+            (nvidia("NVIDIA RTX PRO 6000", "sm_120", 96), large),
+            (mac("Apple M1", "apple_m1", "m1", 16), small),
+            (mac("Apple M3 Pro", "apple_m3", "m3_pro", 18), small),
+            (mac("Apple M4 Pro", "apple_m4", "m4_pro", 24), small),
+            (mac("Apple M2 Max", "apple_m2", "m2_max", 32), tight),
+            (mac("Apple M4 Max", "apple_m4", "m4_max", 64), large),
         ];
-        for probe in &big_enough {
+        for (probe, best) in &big_enough {
             let report = evaluate_hardware_recommendations(probe, &ds);
             let name = &probe.gpus[0].name;
-            assert!(
-                report.packs.iter().any(|r| r.compatible && r.recommended),
-                "{name}"
-            );
+            let first = &report.packs[0];
+            assert_eq!(first.pack.pack_id, *best, "{name}");
+            assert!(first.compatible && first.recommended, "{name}");
             assert!(report.no_fit_message.is_none(), "{name}");
         }
     }

@@ -576,6 +576,47 @@ mod turn_loop_transport_tests {
         assert!(last_assistant.content.contains("follow-up is tracked"));
     }
     #[tokio::test]
+    async fn a_message_waits_for_the_local_model_to_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = ModestyRuntime::init(test_config(&dir, "off"), SecretVault::in_memory()).unwrap();
+        let loading = || {
+            ScriptedResponse::Err(LlmError::HttpStatus {
+                provider: "basalt".to_string(),
+                status: 503,
+                body: "Loading model".to_string(),
+            })
+        };
+        // More refusals than the usual number of retries.
+        let transport = Arc::new(InMemoryTransport::new(vec![
+            loading(),
+            loading(),
+            loading(),
+            ScriptedResponse::ok(text_completion("Good morning.", "")),
+        ]));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+        rt.local_model_starting.send_replace(true);
+        let sid = rt.create_session().await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let runner = rt.clone();
+        let turn = tokio::spawn(async move { runner.run_turn(&sid, "Summarize now", tx).await });
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        assert!(!turn.is_finished());
+        assert_eq!(transport.recorded.lock().unwrap().len(), 1);
+        rt.local_model_starting.send_replace(false);
+        turn.await.unwrap().unwrap();
+        let (mut notices, mut answer) = (0, String::new());
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                StreamEvent::ReasoningDelta { text } if text.contains("still starting") => {
+                    notices += 1;
+                }
+                StreamEvent::ContentDelta { text } => answer += &text,
+                _ => {}
+            }
+        }
+        assert_eq!((notices, answer.as_str()), (1, "Good morning."));
+    }
+    #[tokio::test]
     async fn turn_loop_compacts_and_retries_on_typed_context_overflow_without_sockets() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = test_config(&dir, "off");

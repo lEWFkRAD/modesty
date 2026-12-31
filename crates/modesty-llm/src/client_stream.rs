@@ -28,6 +28,16 @@ const MAX_SSE_LINE_BYTES: usize = 8 * 1024 * 1024;
 const SSE_CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 const LOCAL_HEADER_TIMEOUT_SECS: u64 = 240;
 
+fn is_this_computer(url: &reqwest::Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        let host = host.trim_matches(['[', ']']);
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    })
+}
+
 async fn send_request_with_timeout(
     req: reqwest::RequestBuilder,
     provider: &str,
@@ -35,6 +45,13 @@ async fn send_request_with_timeout(
 ) -> Result<reqwest::Response> {
     match tokio::time::timeout(Duration::from_secs(timeout_secs), req.send()).await {
         Ok(Ok(res)) => Ok(res),
+        Ok(Err(e)) if e.is_connect() && e.url().is_some_and(is_this_computer) => {
+            tracing::warn!("local model does not answer: {e}");
+            Err(LlmError::LocalModelNotRunning {
+                provider: provider.to_string(),
+            }
+            .into())
+        }
         Ok(Err(e)) => Err(LlmError::Transport {
             provider: provider.to_string(),
             message: e.to_string(),
@@ -899,5 +916,44 @@ impl BasaltClient {
             SseStreamAccumulator::new(self, provider_label, allow_text_tool_calls, &tx, t_start);
         acc.consume_response(resp, payload_idle_timeout).await?;
         acc.finalize()
+    }
+}
+
+#[cfg(test)]
+mod no_model_tests {
+    use super::*;
+
+    async fn error_for(url: String) -> anyhow::Error {
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        send_request_with_timeout(http.post(url), "basalt/kiln", 5)
+            .await
+            .unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn no_model_on_this_computer_says_what_to_do() {
+        // A port that was just free: nothing answers there.
+        let port = {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let err = error_for(format!("http://127.0.0.1:{port}/v1/chat/completions")).await;
+        let text = err.to_string();
+        assert!(text.contains("Open Settings"), "{text}");
+        assert!(!text.contains("http") && !text.contains("kiln"), "{text}");
+        assert!(crate::error::is_retryable_transient_error(&err));
+    }
+
+    #[test]
+    fn only_this_computer_counts_as_local() {
+        for (url, local) in [
+            ("http://127.0.0.1:8010/v1", true),
+            ("http://localhost:8010/v1", true),
+            ("http://[::1]:8010/v1", true),
+            ("http://192.168.1.20:8010/v1", false),
+            ("https://api.example.com/v1", false),
+        ] {
+            assert_eq!(is_this_computer(&url.parse().unwrap()), local, "{url}");
+        }
     }
 }

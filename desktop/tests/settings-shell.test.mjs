@@ -19,7 +19,7 @@ const viewHtml = (name) => {
 };
 
 test('every settings menu item opens a page built on the shared layout, under the same name everywhere', () => {
-  assert.equal(tabs.length, 10);
+  assert.equal(tabs.length, 11);
   const app = read('app.js');
   const subviews = app.match(/const SETTINGS_SUBVIEWS = new Set\(\[([^\]]+)\]/)[1];
   for (const { view, label } of tabs) {

@@ -28,8 +28,8 @@ use modesty_core::{
     collect_hardware_profile, default_barbatos_config_dir, evaluate_hardware_recommendations,
     is_first_run_needed, launch_spec_for_pack, list_installed_packs, load_first_run_state,
     load_recommendations, maybe_refresh_recommendations, save_first_run_state,
-    update_config_toml_for_pack, write_active_barbatos_profile, EngineSupervisor, FirstRunState,
-    InstallStage, ModestyRuntime, MIN_DISK_HEADROOM_BYTES,
+    update_config_toml_for_pack, write_active_barbatos_profile, EngineKind, EngineSupervisor,
+    FirstRunState, InstallStage, ModestyRuntime,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -271,7 +271,7 @@ pub(crate) async fn api_setup_install(
         pack_id: pack.pack_id.clone(),
         stage: "queued".to_string(),
         received_bytes: 0,
-        total_bytes: pack.size_bytes,
+        total_bytes: pack.download_bytes(),
         progress_pct: 0,
         message: format!("Queued installation for {}...", pack.display_name),
         error: None,
@@ -395,11 +395,12 @@ async fn run_setup_install_job(ctx: SetupInstallJobCtx<'_>) -> anyhow::Result<()
         }
     });
 
-    let installed = modesty_core::download_and_install_pack(
+    let installed = modesty_core::install_pack_and_engine(
         hf_repo,
         pack,
+        &hardware,
+        data_dir,
         packs_dir,
-        MIN_DISK_HEADROOM_BYTES,
         |prog| {
             let _ = tx.send(prog);
         },
@@ -409,16 +410,18 @@ async fn run_setup_install_job(ctx: SetupInstallJobCtx<'_>) -> anyhow::Result<()
     let _ = forwarder.await;
     let installed = installed?;
 
-    let barbatos_cfg_dir = default_barbatos_config_dir();
-    let active_profile_path = write_active_barbatos_profile(
-        &barbatos_cfg_dir,
-        &hardware,
-        report.matched_tier.as_ref(),
-        pack,
-        &installed.sha256,
-    )?;
+    let active_profile_path = match pack.engine {
+        EngineKind::Barbatos => Some(write_active_barbatos_profile(
+            &default_barbatos_config_dir(),
+            &hardware,
+            report.matched_tier.as_ref(),
+            pack,
+            &installed.sha256,
+        )?),
+        EngineKind::LlamaCpp => None,
+    };
 
-    let (base_url, engine_launched) = if launch_engine {
+    let (base_url, engine_launched, managed_engine) = if launch_engine {
         let prev = entry.snapshot.read().await.clone();
         update_job(
             entry,
@@ -429,7 +432,10 @@ async fn run_setup_install_job(ctx: SetupInstallJobCtx<'_>) -> anyhow::Result<()
                 received_bytes: installed.size_bytes,
                 total_bytes: installed.size_bytes,
                 progress_pct: 92,
-                message: format!("Starting Barbatos with {}...", pack.display_name),
+                message: format!(
+                    "Starting {}. This can take a few minutes...",
+                    pack.display_name
+                ),
                 error: None,
                 result: None,
                 done: false,
@@ -439,21 +445,21 @@ async fn run_setup_install_job(ctx: SetupInstallJobCtx<'_>) -> anyhow::Result<()
 
         let spec = launch_spec_for_pack(
             pack,
-            installed.path.clone(),
-            Some(active_profile_path.clone()),
+            &installed,
+            active_profile_path.clone(),
             requested_port,
         );
         let launched = setup
             .engine
-            .launch_and_activate(spec, data_dir, Some(rt))
+            .launch_and_activate(spec, data_dir, &rt.vault, Some(rt))
             .await?;
-        (launched.base_url, true)
+        (launched.base_url, true, launched.managed)
     } else {
         let base_url = rt.active_base_url();
         update_config_toml_for_pack(data_dir, &base_url, &pack.served_model_id)?;
         rt.reload_basalt_endpoint(&base_url, Some(&pack.served_model_id))
             .await;
-        (base_url, false)
+        (base_url, false, None)
     };
 
     let state = FirstRunState {
@@ -462,6 +468,7 @@ async fn run_setup_install_job(ctx: SetupInstallJobCtx<'_>) -> anyhow::Result<()
         installed_pack_path: Some(installed.path.to_string_lossy().into_owned()),
         active_model: Some(pack.served_model_id.clone()),
         updated_at: Utc::now().to_rfc3339(),
+        managed_engine,
     };
     save_first_run_state(data_dir, &state)?;
 
@@ -483,7 +490,8 @@ async fn run_setup_install_job(ctx: SetupInstallJobCtx<'_>) -> anyhow::Result<()
                 sha256: installed.sha256,
                 served_model_id: pack.served_model_id.clone(),
                 base_url,
-                active_profile_path: Some(active_profile_path.to_string_lossy().into_owned()),
+                active_profile_path: active_profile_path
+                    .map(|path| path.to_string_lossy().into_owned()),
                 engine_launched,
             }),
             done: true,
@@ -646,7 +654,10 @@ mod tests {
             }
         });
 
-        let mut ds = modesty_core::load_bundled_dataset().unwrap();
+        let mut ds: modesty_core::RecommendationDataset = serde_json::from_str(include_str!(
+            "../../../modesty-core/testdata/barbatos-recommendations.json"
+        ))
+        .unwrap();
         ds.dataset_version = "2099.12.21.1".to_string();
         let compact = ds
             .packs

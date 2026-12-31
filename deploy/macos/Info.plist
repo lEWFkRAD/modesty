@@ -24,6 +24,10 @@
   <string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Modesty listens only while you talk to it.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Modesty uses the camera only when you show it something.</string>
   <key>NSHumanReadableCopyright</key>
   <string>Copyright 2026 Onyx Intelligence Systems LLC. All rights reserved.</string>
 </dict>

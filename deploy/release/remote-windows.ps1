@@ -1,9 +1,11 @@
 # The Windows half of deploy/release/build-installers.sh. That script copies this file and a git
 # bundle of the source to %USERPROFILE%\modesty-installer-build and runs it there.
 #
-# It builds the portable .zip and the .msix. The .msix is signed with a self-signed certificate that
-# is made for this run and deleted afterwards. It does not install the package: the build machine
-# may have Modesty installed, and an install test would replace that copy.
+# It builds the portable .zip and the .msix. When this PC has a signing.json (see
+# deploy/windows/signing.ps1), both programs and the .msix get Onyx's real signature. Without it the
+# programs stay unsigned and the .msix is signed with a self-signed certificate that is made for this
+# run and deleted afterwards. It does not install the package: the build machine may have Modesty
+# installed, and an install test would replace that copy.
 param(
     [Parameter(Mandatory = $true)][string]$Commit,
     [Parameter(Mandatory = $true)][string]$Version,
@@ -68,6 +70,22 @@ try {
     finally { Pop-Location }
     Write-Host "VERSION $(& "$Rel\modesty.exe" --version)"
 
+    # Windows shows this name in its warnings, in Task Manager and in the file's properties.
+    foreach ($exe in @("modesty.exe", "modesty-desktop.exe")) {
+        $info = (Get-Item "$Rel\$exe").VersionInfo
+        if ($info.ProductName -ne "Modesty" -or -not $info.FileVersion) { throw "$exe carries no name or version" }
+        Write-Host "NAMED $exe '$($info.FileDescription)' $($info.FileVersion) by $($info.CompanyName)"
+    }
+
+    # Sign the programs before anything is packed, so the zip, the package and the updater all get
+    # the signed ones. The package must name the certificate's owner as its publisher.
+    . (Join-Path $Src "deploy\windows\signing.ps1")
+    $signing = Get-SigningConfig
+    if ($signing) {
+        $Publisher = Invoke-CodeSign -Config $signing -Files @("$Rel\modesty.exe", "$Rel\modesty-desktop.exe")
+        Write-Host "PROGRAMS_SIGNED_BY $Publisher"
+    }
+
     # Left by builds made with the GNU toolchain; build-msix.ps1 would pack it.
     $staleLoader = Join-Path $Rel "WebView2Loader.dll"
     if (Test-Path $staleLoader) { Remove-Item -Force $staleLoader }
@@ -84,7 +102,7 @@ try {
     foreach ($icon in @("icon.png", "icon-light.png")) {
         if (Test-Path "$Src\desktop\$icon") { Copy-Item -Force "$Src\desktop\$icon" "$stage\desktop\$icon" }
     }
-    foreach ($df in @("model-recommendations.v1.json", "model-recommendations.schema.v1.json")) {
+    foreach ($df in @("model-recommendations.v2.json", "model-recommendations.schema.v2.json")) {
         if (Test-Path "$Src\data\$df") { Copy-Item -Force "$Src\data\$df" "$stage\data\$df" }
     }
     Test-StartsAlone $stage
@@ -92,6 +110,16 @@ try {
     Compress-Archive -Path $stage -DestinationPath $zip -Force
     Remove-Item -Recurse -Force (Join-Path $Out "zip-stage")
 
+    $msix = Join-Path $Out "Modesty-$MsixVersion.msix"
+    if ($signing) {
+        & (Join-Path $Src "deploy\windows\store\build-msix.ps1") -IdentityName $IdentityName -Publisher $Publisher `
+            -Version $MsixVersion -ReleaseDir $Rel -OutDir $Out |
+            Select-Object -Last 3 | Out-String | Write-Host
+        Test-StartsAlone (Join-Path $Out "stage")
+        Write-Host "SIGNED_BY $(Invoke-CodeSign -Config $signing -Files @($msix))"
+        Write-Host "WINDOWS_SIGNING real"
+    }
+    else {
     # MSIX, signed with a certificate that lives only for this run.
     New-Item -ItemType Directory -Force -Path $certDir | Out-Null
     $cert = New-SelfSignedCertificate -Type Custom -Subject $Publisher -KeyUsage DigitalSignature `
@@ -107,12 +135,13 @@ try {
         Select-Object -Last 3 | Out-String | Write-Host
 
     Test-StartsAlone (Join-Path $Out "stage")
-    $msix = Join-Path $Out "Modesty-$MsixVersion.msix"
     $sig = Get-AuthenticodeSignature -FilePath $msix
     if (-not $sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne $thumb) {
         throw "the MSIX is not signed by this run's certificate"
     }
     Write-Host "SIGNED_BY $($sig.SignerCertificate.Subject)"
+    Write-Host "WINDOWS_SIGNING test"
+    }
 
     # The plain programs go into the release too, for the in-app updater.
     foreach ($f in @($zip, $msix, "$Rel\modesty.exe", "$Rel\modesty-desktop.exe")) {

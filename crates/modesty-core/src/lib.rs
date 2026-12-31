@@ -23,6 +23,7 @@ pub use modesty_llm::events;
 pub mod history;
 pub use modesty_jobs as jobs;
 pub use modesty_llm as llm;
+pub mod llama_engine;
 pub mod memory;
 pub mod orders;
 pub mod parallel_tools;
@@ -57,10 +58,10 @@ mod tir_contract_tests;
 pub use bg_tasks::{BackgroundTaskInfo, BackgroundTaskManager, BackgroundTaskOutput};
 pub use checkpoints::{CheckpointInfo, CheckpointManager, CheckpointRestoreResult};
 pub use config::{
-    extract_router_keys_from_vault, extract_search_keys_from_vault, resolve_secret_handle,
-    ExtensionControlsConfig, FirmPluginPolicy, GatewayAuth, HarnessMode, HostedConfig,
-    MainHomeConfig, ModelInfo, ModestyConfig, OutputMode, RouterApiKeys, ThinkingLevel,
-    TunnelConfig, TunnelKind, DEFAULT_RECOMMENDATIONS_URL, DEFAULT_RELAY_URL,
+    account_modesty_data_dir, extract_router_keys_from_vault, extract_search_keys_from_vault,
+    resolve_secret_handle, ExtensionControlsConfig, FirmPluginPolicy, GatewayAuth, HarnessMode,
+    HostedConfig, MainHomeConfig, ModelInfo, ModestyConfig, OutputMode, RouterApiKeys,
+    ThinkingLevel, TunnelConfig, TunnelKind, DEFAULT_RECOMMENDATIONS_URL, DEFAULT_RELAY_URL,
     PLAIN_STE100_OVERLAY_HEADER,
 };
 pub use decision::{
@@ -71,7 +72,7 @@ pub use engine_supervisor::{
     build_barbatos_serve_args, default_barbatos_port, launch_spec_for_pack,
     resolve_barbatos_binary, update_config_toml_for_pack, EngineLaunchResult, EngineLaunchSpec,
     EngineSupervisor, EngineSupervisorStatus, DEFAULT_BARBATOS_PORT, ENV_BARBATOS_BIN,
-    ENV_BARBATOS_PORT,
+    ENV_BARBATOS_PORT, LOCAL_MODEL_KEY_HANDLE,
 };
 pub use events::{
     AskUserResponse, BasaltStatus, GoalLogEntry, GoalState, PlanState, PlanStep, StreamEvent,
@@ -94,6 +95,10 @@ pub use history::{
     fold_completed_turns_history_with_stats, fold_completed_turns_history_with_todos,
     sanitize_tool_call_history, strip_completed_turns_ephemera,
 };
+pub use llama_engine::{
+    engine_build_for, run_engine_guard, set_engine_guard_program, ENGINE_GUARD_COMMAND,
+    ENV_LLAMA_BASE_URL, ENV_LLAMA_BIN,
+};
 pub use llm::{
     is_context_overflow_error, is_context_overflow_text, BasaltClient, BasaltRequestOptions,
     BoxFuture, LlmClientConfig, LlmError, LlmTransport, ToolCall, TurnCompletion,
@@ -104,12 +109,12 @@ pub use memory::{
 };
 pub use model_installer::{
     build_hf_pack_url, canonical_profile_sha256, default_barbatos_config_dir,
-    download_and_install_pack, first_run_state_path, is_first_run_needed, list_installed_packs,
-    load_first_run_state, resolve_hf_base_url, save_first_run_state, uninstall_pack,
-    write_active_barbatos_profile, FirstRunState, InstallProgress, InstallStage, InstalledPack,
-    InstalledPackSummary, PackInstallError, ACTIVE_PROFILE_FILE, DEFAULT_HF_BASE_URL,
-    ENV_ALLOW_LOCAL_HF, ENV_BARBATOS_CONFIG_DIR, ENV_HF_BASE_URL, FIRST_RUN_STATE_FILE,
-    MIN_DISK_HEADROOM_BYTES,
+    download_and_install_pack, first_run_state_path, install_pack_and_engine, is_first_run_needed,
+    list_installed_packs, load_first_run_state, resolve_hf_base_url, save_first_run_state,
+    uninstall_pack, write_active_barbatos_profile, FirstRunState, InstallProgress, InstallStage,
+    InstalledPack, InstalledPackSummary, ManagedEngine, PackInstallError, ACTIVE_PROFILE_FILE,
+    DEFAULT_HF_BASE_URL, ENV_ALLOW_LOCAL_HF, ENV_BARBATOS_CONFIG_DIR, ENV_HF_BASE_URL,
+    FIRST_RUN_STATE_FILE, MIN_DISK_HEADROOM_BYTES,
 };
 pub use orders::{
     effective_initiative_tier, is_within_quiet_hours, parse_quiet_hours, parse_trigger,
@@ -123,14 +128,14 @@ pub use parallel_tools::{
 pub use personas::{persona_by_name, persona_names, Persona};
 pub use recommendations::{
     evaluate_hardware_recommendations, is_unmetered_network, load_bundled_dataset,
-    load_recommendations, maybe_refresh_recommendations, validate_dataset, DatasetSource,
-    HardwareTier, LoadOutcome, PackRecommendation, PackTradeoffs, RecommendationDataset,
-    RecommendationMeta, RecommendationPack, RecommendationReport, BUNDLED_RECOMMENDATIONS_JSON,
-    WEEKLY_REFRESH_SECS,
+    load_recommendations, maybe_refresh_recommendations, validate_dataset, CacheType,
+    DatasetSource, EngineKind, HardwareTier, LlamaSettings, LoadOutcome, PackFile,
+    PackRecommendation, PackTradeoffs, RecommendationDataset, RecommendationMeta,
+    RecommendationPack, RecommendationReport, BUNDLED_RECOMMENDATIONS_JSON, WEEKLY_REFRESH_SECS,
 };
 pub use runtime::{
-    annotate_plugin_tool_read_only, Added, ModestyRuntime, PublicQaOptions, PublicQaReply,
-    RuntimeMilestoneEffector, TurnOverrides,
+    annotate_plugin_tool_read_only, Added, ImportedMemories, ModestyRuntime, PublicQaOptions,
+    PublicQaReply, RuntimeMilestoneEffector, TurnOverrides, MEMORY_ALWAYS_READ, MEMORY_FILE_LIMIT,
 };
 pub(crate) use scopes::resolve_tool_path;
 pub use scopes::{

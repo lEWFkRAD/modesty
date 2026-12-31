@@ -2,21 +2,24 @@
 
 use std::io::{self, BufRead, IsTerminal, Write};
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use clap::Args;
 use modesty_core::{
-    collect_hardware_profile, default_barbatos_config_dir, download_and_install_pack,
-    evaluate_hardware_recommendations, launch_spec_for_pack, maybe_refresh_recommendations,
+    collect_hardware_profile, default_barbatos_config_dir, evaluate_hardware_recommendations,
+    install_pack_and_engine, launch_spec_for_pack, maybe_refresh_recommendations,
     save_first_run_state, update_config_toml_for_pack, write_active_barbatos_profile, BasaltClient,
-    ChatMessage, EngineSupervisor, FirstRunState, InstallStage, LlmClientConfig, ModestyConfig,
-    PackRecommendation, RecommendationReport, ThinkingLevel, MIN_DISK_HEADROOM_BYTES,
+    ChatMessage, EngineKind, EngineSupervisor, FirstRunState, InstallStage, LlmClientConfig,
+    ModestyConfig, PackRecommendation, RecommendationReport, ThinkingLevel,
 };
+use modesty_core::{resolve_secret_handle, LOCAL_MODEL_KEY_HANDLE};
+use modesty_secrets::SecretVault;
 use serde_json::json;
+use tokio::sync::RwLock;
 
 #[derive(Clone, Debug, Args)]
 pub struct SetupArgs {
-    /// Model pack ID to install (e.g. qwen4-35b-a3b-nvfp4-q8coda or muse-glimmer-1.5-30b-nvfp4)
+    /// Model pack ID to install (e.g. qwen3.8-27b-q4-k-m or gemma-4-12b-qat-q4)
     #[arg(long)]
     pub pack: Option<String>,
     /// Run without interactive prompts (uses --pack or top recommended compatible pack)
@@ -25,13 +28,13 @@ pub struct SetupArgs {
     /// Force a check for updated model recommendations before displaying options
     #[arg(long)]
     pub refresh: bool,
-    /// Download, verify, and configure the pack without launching Barbatos
+    /// Download, verify, and configure the pack without starting it
     #[arg(long)]
     pub no_launch: bool,
-    /// Port to bind Barbatos on during setup verification (default: 8012)
+    /// Port for the local model server (default: 8717, or a free one if that is taken)
     #[arg(long)]
     pub port: Option<u16>,
-    /// Send a verification greeting turn after Barbatos starts
+    /// Send a verification greeting turn after the model starts
     #[arg(long)]
     pub verify_chat: bool,
     /// Only inspect hardware and display compatible model packs without downloading
@@ -189,7 +192,11 @@ fn print_human_summary(
     }
 }
 
-pub async fn run_setup_cmd(cfg: &ModestyConfig, args: SetupArgs) -> Result<()> {
+pub async fn run_setup_cmd(
+    cfg: &ModestyConfig,
+    args: SetupArgs,
+    passphrase: Option<String>,
+) -> Result<()> {
     let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
     std::fs::create_dir_all(&data_dir)?;
     let packs_dir = cfg.resolved_packs_dir();
@@ -241,11 +248,12 @@ pub async fn run_setup_cmd(cfg: &ModestyConfig, args: SetupArgs) -> Result<()> {
     }
 
     let mut last_pct: i32 = -1;
-    let installed = download_and_install_pack(
+    let installed = install_pack_and_engine(
         &outcome.dataset.hf_repo,
         &selected.pack,
+        &probe,
+        &data_dir,
         &packs_dir,
-        MIN_DISK_HEADROOM_BYTES,
         |prog| {
             if args.json {
                 return;
@@ -265,22 +273,25 @@ pub async fn run_setup_cmd(cfg: &ModestyConfig, args: SetupArgs) -> Result<()> {
                         );
                     }
                 }
-                InstallStage::Verifying => eprintln!("  verifying SHA-256 digest..."),
-                InstallStage::Installing => eprintln!("  installing atomically..."),
+                InstallStage::Verifying | InstallStage::Installing => {
+                    eprintln!("  {}", prog.message);
+                }
                 _ => {}
             }
         },
     )
     .await?;
 
-    let barbatos_cfg_dir = default_barbatos_config_dir();
-    let active_profile_path = write_active_barbatos_profile(
-        &barbatos_cfg_dir,
-        &probe,
-        report.matched_tier.as_ref(),
-        &selected.pack,
-        &installed.sha256,
-    )?;
+    let active_profile_path = match selected.pack.engine {
+        EngineKind::Barbatos => Some(write_active_barbatos_profile(
+            &default_barbatos_config_dir(),
+            &probe,
+            report.matched_tier.as_ref(),
+            &selected.pack,
+            &installed.sha256,
+        )?),
+        EngineKind::LlamaCpp => None,
+    };
 
     let mut launch_result = None;
     let mut verification_reply: Option<String> = None;
@@ -288,23 +299,32 @@ pub async fn run_setup_cmd(cfg: &ModestyConfig, args: SetupArgs) -> Result<()> {
 
     if !args.no_launch {
         if !args.json {
-            eprintln!("  launching Barbatos and polling /health + /v1/models...");
+            eprintln!("  starting the model, which can take a few minutes...");
         }
         let spec = launch_spec_for_pack(
             &selected.pack,
-            installed.path.clone(),
-            Some(active_profile_path.clone()),
+            &installed,
+            active_profile_path.clone(),
             args.port,
         );
+        let vault = RwLock::new(
+            SecretVault::open_or_create_auto(&data_dir, passphrase.as_deref())
+                .context("failed to open secrets vault")?,
+        );
         let launched = supervisor
-            .launch_and_activate(spec, &data_dir, None)
+            .launch_and_activate(spec, &data_dir, &vault, None)
             .await?;
 
         if args.verify_chat {
+            let key_vault = vault.read().await;
             let client = BasaltClient::new(LlmClientConfig {
                 base_url: launched.base_url.clone(),
                 model: launched.served_model_id.clone(),
                 tir_mode: "off".to_string(),
+                api_key: launched
+                    .managed
+                    .as_ref()
+                    .and_then(|_| resolve_secret_handle(&key_vault, LOCAL_MODEL_KEY_HANDLE)),
                 ..LlmClientConfig::default()
             });
             let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -343,6 +363,7 @@ pub async fn run_setup_cmd(cfg: &ModestyConfig, args: SetupArgs) -> Result<()> {
         installed_pack_path: Some(installed.path.to_string_lossy().into_owned()),
         active_model: Some(selected.pack.served_model_id.clone()),
         updated_at: Utc::now().to_rfc3339(),
+        managed_engine: launch_result.as_ref().and_then(|l| l.managed.clone()),
     };
     let state_path = save_first_run_state(&data_dir, &state)?;
 
@@ -365,7 +386,9 @@ pub async fn run_setup_cmd(cfg: &ModestyConfig, args: SetupArgs) -> Result<()> {
         println!("\nSetup complete:");
         println!("  Pack:    {}", installed.path.display());
         println!("  SHA-256: {}", installed.sha256);
-        println!("  Profile: {}", active_profile_path.display());
+        if let Some(ref path) = active_profile_path {
+            println!("  Profile: {}", path.display());
+        }
         if let Some(ref lr) = launch_result {
             println!("  Engine:  verified at {}", lr.base_url);
         }
@@ -423,13 +446,11 @@ mod tests {
         let auto_pick = select_pack_non_interactive(&report, None).unwrap();
         assert!(auto_pick.compatible);
 
-        let err =
-            select_pack_non_interactive(&report, Some("muse-glimmer-1.5-30b-nvfp4")).unwrap_err();
+        let err = select_pack_non_interactive(&report, Some("qwen3.8-27b-q4-k-m")).unwrap_err();
         assert!(err.to_string().contains("not compatible"));
 
-        let explicit =
-            select_pack_non_interactive(&report, Some("qwen4-35b-a3b-nvfp4-q8coda")).unwrap();
-        assert_eq!(explicit.pack.pack_id, "qwen4-35b-a3b-nvfp4-q8coda");
+        let explicit = select_pack_non_interactive(&report, Some("gemma-4-12b-qat-q4")).unwrap();
+        assert_eq!(explicit.pack.pack_id, "gemma-4-12b-qat-q4");
 
         let retired = select_pack_non_interactive(&report, Some("bonsai-27b-q1_0")).unwrap_err();
         assert!(retired.to_string().contains("unknown pack"));

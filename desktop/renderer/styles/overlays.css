@@ -597,6 +597,11 @@ body[data-theme="rose"], body[data-theme="sage"], body[data-theme="classic-light
 #desktop-mic-btn:not(.active):not(.speaking) {
   display: none;
 }
+/* The one question before Modesty listens for the first time */
+.mic-ask { width: min(420px, 94vw); padding: 20px 22px; gap: 10px; }
+.mic-ask h3 { margin: 0; font-size: 16px; font-weight: 600; color: var(--text); }
+.mic-ask p { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--text-muted); }
+.mic-ask-keys { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 /* Explicit stacking tiers: topbar decks always paint IN FRONT of chat & composer */
 .topbar { position: relative; z-index: 520; height: 40px; min-height: 40px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; background: var(--m01-topbar-bg); border-bottom: 1px solid var(--border); padding: 0 8px 0 10px; gap: 6px; user-select: none; }
 :is(body[data-theme="rack"], body[data-theme="nocturne"], body[data-theme="instrument"]) .topbar { background-image: none; }
@@ -3713,6 +3718,92 @@ body[data-output-mode="plain"] .tir-chip-kv {
 }
 .or-code:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
 .router-meta .or-connect { margin-top: 8px; }
+.ab-cards { display: flex; flex-direction: column; gap: 12px; }
+.ab-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 13px 15px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+}
+.ab-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+.ab-head:has(input) { cursor: pointer; }
+/* Drawn here, because an empty box looks half filled in the Linux window. */
+.ab-card input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  border-radius: 4px;
+  border: 1.5px solid var(--border-strong);
+  background: transparent;
+  display: inline-grid;
+  place-content: center;
+  cursor: pointer;
+}
+.ab-card input[type="checkbox"]:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+/* The tick has the colour of the words on a main button, so it fits every look. */
+.ab-card input[type="checkbox"]:checked::before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  background: var(--accent-fg, #ffffff);
+  clip-path: polygon(12% 48%, 0 61%, 38% 95%, 100% 20%, 87% 8%, 37% 69%);
+}
+.ab-card input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ab-card input[type="checkbox"]:disabled { opacity: 0.5; cursor: default; }
+.ab-words { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 12.5px; line-height: 1.5; color: var(--text-muted); }
+.ab-words strong { font-size: 14px; font-weight: 600; color: var(--text); }
+.ab-status { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 12.5px; color: var(--text); }
+.ab-status::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); opacity: 0.55; }
+.ab-status.good::before { background: var(--green); opacity: 1; }
+.ab-card select, .ab-paste {
+  min-width: 0;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.ab-card select { height: 34px; padding: 0 28px 0 10px; flex: 0 1 auto; max-width: 100%; }
+.ab-card .or-code { background: var(--bg); }
+.ab-paste { width: 100%; box-sizing: border-box; padding: 9px 11px; line-height: 1.5; resize: vertical; }
+.ab-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 260px;
+  overflow-y: auto;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+}
+.ab-list label { display: flex; gap: 10px; align-items: flex-start; padding: 7px 11px; font-size: 13px; line-height: 1.45; color: var(--text); cursor: pointer; }
+.ab-list label + label { border-top: 1px solid var(--border); }
+.ab-list label:hover { background: var(--bg-hover); }
+.ab-list input:not(:checked) + span { color: var(--text-muted); text-decoration: line-through; }
+.ab-list span { overflow-wrap: anywhere; }
+.ab-file {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+.ab-file:hover { background: var(--bg-hover); }
+.ab-file:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ab-file input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .comm-manifest {
   border-radius: 5px;
   border: 1px solid var(--border-strong);

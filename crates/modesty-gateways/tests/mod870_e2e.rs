@@ -17,14 +17,33 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use modesty_core::{
     load_bundled_dataset, sha256_bytes, CpuProbe, DiskProbe, GpuProbe, HardwareProfileProbe,
-    ModestyConfig, ModestyRuntime, RamProbe, ENV_ALLOW_LOCAL_HF, ENV_BARBATOS_BIN,
-    ENV_BARBATOS_CONFIG_DIR, ENV_HF_BASE_URL, WEEKLY_REFRESH_SECS,
+    ModestyConfig, ModestyRuntime, RamProbe, RecommendationDataset, ENV_ALLOW_LOCAL_HF,
+    ENV_BARBATOS_BIN, ENV_BARBATOS_CONFIG_DIR, ENV_HF_BASE_URL, ENV_LLAMA_BIN, WEEKLY_REFRESH_SECS,
 };
 use modesty_gateways::{build_router_with_state, AppState};
 use modesty_secrets::SecretVault;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+/// The list from the time when setup only installed Barbatos packs, as a list that was fetched
+/// later than the one in the program.
+fn barbatos_dataset() -> RecommendationDataset {
+    let mut ds: RecommendationDataset = serde_json::from_str(include_str!(
+        "../../modesty-core/testdata/barbatos-recommendations.json"
+    ))
+    .unwrap();
+    ds.dataset_version = "2099.12.21.1".to_string();
+    ds
+}
+
+fn save_dataset(data_dir: &Path, ds: &RecommendationDataset) {
+    std::fs::write(
+        data_dir.join("model-recommendations.json"),
+        serde_json::to_string_pretty(ds).unwrap(),
+    )
+    .unwrap();
+}
 
 fn env_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
@@ -175,6 +194,7 @@ async fn spawn_mock_hf_server(
 }
 
 #[cfg(unix)]
+/// Stands in for both engines.
 fn write_mock_barbatos_binary(dir: &Path, launch_log: &Path, reply_marker: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
@@ -183,6 +203,7 @@ fn write_mock_barbatos_binary(dir: &Path, launch_log: &Path, reply_marker: &str)
         r#"#!/usr/bin/env python3
 import http.server
 import json
+import os
 import sys
 
 args = sys.argv[1:]
@@ -198,6 +219,10 @@ for i, a in enumerate(args):
         model_path = args[i + 1]
         if "Glimmer" in model_path:
             served_model = "glimmer-1.5-abliterated"
+    elif a == "--port" and i + 1 < len(args):
+        bind = "127.0.0.1:" + args[i + 1]
+    elif a == "--alias" and i + 1 < len(args):
+        served_model = args[i + 1]
 
 host, port_s = bind.rsplit(":", 1)
 
@@ -205,7 +230,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def refused(self):
+        key = os.environ.get("LLAMA_API_KEY")
+        if not key or self.path == "/health" or self.headers.get("Authorization") == "Bearer " + key:
+            return False
+        self.send_response(401)
+        self.end_headers()
+        return True
+
     def do_GET(self):
+        if self.refused():
+            return
         with open({launch_log:?}, "a", encoding="utf-8") as f:
             f.write("GET " + self.path + "\n")
         if self.path == "/health":
@@ -230,7 +265,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         req = json.loads(raw.decode("utf-8") or "{{}}")
         req_model = req.get("model") or served_model
         with open({launch_log:?}, "a", encoding="utf-8") as f:
-            f.write("POST " + self.path + " model=" + str(req_model) + "\n")
+            tir = str(self.headers.get("X-Basalt-TIR"))
+            tools = len(req.get("tools") or [])
+            f.write(f"POST {{self.path}} model={{req_model}} tir={{tir}} tools={{tools}}\n")
+        if self.refused():
+            return
         if self.path != "/v1/chat/completions":
             self.send_response(404)
             self.end_headers()
@@ -323,6 +362,7 @@ async fn setup_hardware_inspection_and_external_dataset_filtering_across_gpu_pro
     let packs_dir = tmp.path().join("packs");
     std::fs::create_dir_all(&data_dir).unwrap();
     std::fs::create_dir_all(&packs_dir).unwrap();
+    save_dataset(&data_dir, &barbatos_dataset());
 
     let (base, _state, gw_handle) = spawn_gateway_server(&data_dir, &packs_dir).await;
     let http = reqwest::Client::new();
@@ -493,8 +533,7 @@ async fn setup_tamper_rejection_and_valid_install_launch_and_chat_in_flow() {
     env_guard.set(ENV_ALLOW_LOCAL_HF, "1");
 
     // Seed dataset with a TAMPERED sha256 first to prove fail-closed rejection.
-    let mut ds = load_bundled_dataset().unwrap();
-    ds.dataset_version = "2099.12.21.1".to_string();
+    let mut ds = barbatos_dataset();
     {
         let p = ds
             .packs
@@ -677,6 +716,148 @@ async fn setup_tamper_rejection_and_valid_install_launch_and_chat_in_flow() {
     hf_handle.abort();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn setup_downloads_a_llama_model_starts_it_and_chats_with_tools_in_modesty() {
+    let _guard = env_lock().lock().await;
+    let env_guard = EnvRestoreGuard::new(&[
+        "MODESTY_MOCK_HARDWARE_JSON",
+        "MODESTY_OFFLINE",
+        ENV_HF_BASE_URL,
+        ENV_ALLOW_LOCAL_HF,
+        ENV_LLAMA_BIN,
+        ENV_BARBATOS_CONFIG_DIR,
+    ]);
+    env_guard.set("MODESTY_OFFLINE", "1");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let data_dir = tmp.path().join("data");
+    let packs_dir = tmp.path().join("packs");
+    let barbatos_cfg = tmp.path().join("barbatos-cfg");
+    let launch_log = tmp.path().join("launch.log");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&packs_dir).unwrap();
+    let mock_bin = write_mock_barbatos_binary(tmp.path(), &launch_log, "LLAMA_REPLY");
+    env_guard.set(ENV_LLAMA_BIN, &mock_bin);
+    env_guard.set(ENV_BARBATOS_CONFIG_DIR, &barbatos_cfg);
+
+    // The shipped list with small files in place of the real ones.
+    let mut ds = load_bundled_dataset().unwrap();
+    ds.dataset_version = "2099.12.21.1".to_string();
+    let pack = ds
+        .packs
+        .iter_mut()
+        .find(|p| p.pack_id == "gemma-4-12b-qat-q4")
+        .unwrap();
+    let (model, pictures) = (b"GGUF model".to_vec(), b"GGUF pictures".to_vec());
+    pack.sha256 = sha256_bytes(&model);
+    pack.size_bytes = model.len() as u64;
+    let vision = pack.vision.as_mut().unwrap();
+    vision.sha256 = sha256_bytes(&pictures);
+    vision.size_bytes = pictures.len() as u64;
+    let root = format!(
+        "/{}/resolve/{}",
+        pack.hf_repo.as_ref().unwrap(),
+        pack.hf_revision.as_ref().unwrap()
+    );
+    let mut routes = HashMap::new();
+    routes.insert(format!("{root}/{}", vision.hf_subpath), pictures);
+    routes.insert(format!("{root}/{}", pack.hf_subpath), model);
+    save_dataset(&data_dir, &ds);
+    let (hf_url, hf_handle) = spawn_mock_hf_server(routes).await;
+    env_guard.set(ENV_HF_BASE_URL, &hf_url);
+    env_guard.set(ENV_ALLOW_LOCAL_HF, "1");
+    env_guard.set(
+        "MODESTY_MOCK_HARDWARE_JSON",
+        serde_json::to_string(&rtx_3060_12g_probe(&packs_dir)).unwrap(),
+    );
+
+    let (base, state, gw_handle) = spawn_gateway_server(&data_dir, &packs_dir).await;
+    let http = reqwest::Client::new();
+    let recs: Value = http
+        .get(format!("{base}/api/setup/recommendations?refresh=0"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(recs["packs"][0]["pack"]["pack_id"], "gemma-4-12b-qat-q4");
+    assert_eq!(recs["packs"][0]["recommended"], true);
+
+    let start: Value = http
+        .post(format!("{base}/api/setup/install"))
+        .json(&json!({ "pack_id": "gemma-4-12b-qat-q4", "port": 0, "launch_engine": true }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let job = poll_setup_job(&http, &base, start["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["stage"], "ready", "{job}");
+    assert_eq!(job["result"]["engine_launched"], true);
+    assert!(!barbatos_cfg.exists(), "wrote a Barbatos profile");
+    let launched = std::fs::read_to_string(&launch_log).unwrap();
+    assert!(launched.contains("--alias gemma-4-12b"), "{launched}");
+    assert!(launched.contains("--mmproj"), "{launched}");
+
+    let _: Value = http
+        .post(format!("{base}/api/setup/complete"))
+        .json(&json!({ "pack_id": "gemma-4-12b-qat-q4" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    // What Modesty starts the model from the next time.
+    let saved: Value = serde_json::from_str(
+        &std::fs::read_to_string(data_dir.join("first_run_state.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(saved["completed"], true);
+    assert_eq!(saved["managed_engine"]["served_model_id"], "gemma-4-12b");
+    assert_eq!(
+        saved["managed_engine"]["base_url"],
+        job["result"]["base_url"]
+    );
+
+    let session: Value = http
+        .post(format!("{base}/api/sessions"))
+        .json(&json!({ "origin": "desktop" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let reply = http
+        .post(format!("{base}/api/chat"))
+        .json(&json!({
+            "session_id": session["id"],
+            "message": "List the files in this folder.",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(reply.contains("LLAMA_REPLY"), "{reply}");
+    // In the same Modesty that was set up for Barbatos a moment ago.
+    let asked = std::fs::read_to_string(&launch_log).unwrap();
+    let chat = asked
+        .lines()
+        .find(|l| l.starts_with("POST /v1/chat/completions"))
+        .unwrap();
+    assert!(chat.contains("model=gemma-4-12b tir=off"), "{chat}");
+    assert!(!chat.ends_with("tools=0"), "{chat}");
+
+    state.setup.engine.stop().await;
+    gw_handle.abort();
+    hf_handle.abort();
+}
+
 #[tokio::test]
 async fn weekly_wifi_refresh_metered_skip_and_offline_fallback_via_gateway() {
     let _guard = env_lock().lock().await;
@@ -706,7 +887,7 @@ async fn weekly_wifi_refresh_metered_skip_and_offline_fallback_via_gateway() {
 
     let ds_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let ds_addr = ds_listener.local_addr().unwrap();
-    let ds_url = format!("http://{ds_addr}/model-recommendations.v1.json");
+    let ds_url = format!("http://{ds_addr}/model-recommendations.v2.json");
     let ds_server = tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = ds_listener.accept().await else {

@@ -10,7 +10,9 @@ ARCH="$(uname -m)"
 RELEASE_DIR=""
 OUT_DIR=""
 SIGN_IDENTITY="-"
+SIGN_KEYCHAIN=""
 NOTARIZE_PROFILE=""
+NOTARY_KEY="" NOTARY_KEY_ID="" NOTARY_ISSUER=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -19,9 +21,13 @@ while [[ $# -gt 0 ]]; do
     --release-dir) RELEASE_DIR="$2"; shift 2 ;;
     --out-dir) OUT_DIR="$2"; shift 2 ;;
     --sign-identity) SIGN_IDENTITY="$2"; shift 2 ;;
+    --sign-keychain) SIGN_KEYCHAIN="$2"; shift 2 ;;
     --notarize-profile) NOTARIZE_PROFILE="$2"; shift 2 ;;
+    --notary-key) NOTARY_KEY="$2"; shift 2 ;;
+    --notary-key-id) NOTARY_KEY_ID="$2"; shift 2 ;;
+    --notary-issuer) NOTARY_ISSUER="$2"; shift 2 ;;
     -h|--help)
-      echo "Usage: $0 [--version 1.0.0] [--arch arm64] [--release-dir path] [--out-dir path] [--sign-identity \"Developer ID Application: ...\"|-] [--notarize-profile profile]"
+      echo "Usage: $0 [--version 1.0.0] [--arch arm64] [--release-dir path] [--out-dir path] [--sign-identity \"Developer ID Application: ...\"|-] [--sign-keychain path] [--notarize-profile profile | --notary-key file.p8 --notary-key-id id --notary-issuer id]"
       exit 0
       ;;
     *) echo "Unknown arg: $1" >&2; exit 2 ;;
@@ -42,11 +48,41 @@ if [[ -z "$OUT_DIR" || "$OUT_DIR" == "/" ]]; then
   exit 2
 fi
 
+NOTARY_AUTH=()
+if [[ -n "$NOTARIZE_PROFILE" ]]; then
+  NOTARY_AUTH=(--keychain-profile "$NOTARIZE_PROFILE")
+elif [[ -n "$NOTARY_KEY$NOTARY_KEY_ID$NOTARY_ISSUER" ]]; then
+  if [[ ! -f "$NOTARY_KEY" || -z "$NOTARY_KEY_ID" || -z "$NOTARY_ISSUER" ]]; then
+    echo "--notary-key (an existing file), --notary-key-id and --notary-issuer belong together" >&2
+    exit 2
+  fi
+  NOTARY_AUTH=(--key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER")
+fi
+if [[ ${#NOTARY_AUTH[@]} -gt 0 && "$SIGN_IDENTITY" == "-" ]]; then
+  echo "Apple only notarizes apps signed with a Developer ID; pass --sign-identity too" >&2
+  exit 2
+fi
+
+# Apple's check for malware. notarytool can end with success although Apple said no, so read the answer.
+notarize() {
+  local file="$1" answer id status
+  answer="$(xcrun notarytool submit "$file" "${NOTARY_AUTH[@]}" --wait --timeout 60m --output-format json)"
+  id="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' <<<"$answer")"
+  status="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' <<<"$answer")"
+  if [[ "$status" != "Accepted" ]]; then
+    echo "Apple did not accept $(basename "$file"): ${status:-no answer}" >&2
+    [[ -z "$id" ]] || xcrun notarytool log "$id" "${NOTARY_AUTH[@]}" >&2 || true
+    exit 1
+  fi
+  echo "[macos] Apple accepted $(basename "$file")"
+}
+
 for req in \
   "$RELEASE_DIR/modesty" \
   "$RELEASE_DIR/modesty-desktop" \
   "$REPO_ROOT/desktop/renderer/index.html" \
   "$REPO_ROOT/desktop/icon.png" \
+  "$SCRIPT_DIR/Modesty.entitlements" \
   "$SCRIPT_DIR/Info.plist"; do
   if [[ ! -f "$req" ]]; then
     echo "Missing required input: $req (run: cargo build --release -p modesty-cli -p modesty-desktop)" >&2
@@ -73,7 +109,7 @@ for icon in icon.png icon-light.png; do
     install -m 0644 "$REPO_ROOT/desktop/$icon" "$APP_DIR/Contents/Resources/desktop/$icon"
   fi
 done
-for df in model-recommendations.v1.json model-recommendations.schema.v1.json; do
+for df in model-recommendations.v2.json model-recommendations.schema.v2.json; do
   if [[ -f "$REPO_ROOT/data/$df" ]]; then
     cp "$REPO_ROOT/data/$df" "$APP_DIR/Contents/Resources/data/$df"
   fi
@@ -97,13 +133,32 @@ if find "$APP_DIR" \( -type d -iname 'models' -o -type f \( -iname '*.basalt' -o
   exit 1
 fi
 
-# 3. Code sign (Developer ID with hardened runtime if provided, else ad-hoc for local testing)
-if [[ "$SIGN_IDENTITY" == "-" ]]; then
-  codesign --force --deep --sign - "$APP_DIR"
-else
-  codesign --force --deep --timestamp --options runtime --sign "$SIGN_IDENTITY" "$APP_DIR"
-fi
+# 3. Code sign: Developer ID if provided, else ad-hoc for local testing. The hardened runtime is on
+# either way, so a test build has the same limits as a released one. Inner program first, then the app.
+SIGN_ARGS=(--force --options runtime --sign "$SIGN_IDENTITY")
+[[ "$SIGN_IDENTITY" == "-" ]] || SIGN_ARGS+=(--timestamp)
+[[ -z "$SIGN_KEYCHAIN" ]] || SIGN_ARGS+=(--keychain "$SIGN_KEYCHAIN")
+ENTITLEMENTS="$SCRIPT_DIR/Modesty.entitlements"
+codesign "${SIGN_ARGS[@]}" --identifier com.onyxisystems.modesty.cli "$APP_DIR/Contents/MacOS/modesty"
+codesign "${SIGN_ARGS[@]}" --entitlements "$ENTITLEMENTS" "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
+
+# The two programs on their own, for install.sh. A program copied out of the app would carry a
+# signature that only fits inside it.
+PLAIN_DIR="$OUT_DIR/plain"
+rm -rf "$PLAIN_DIR" && mkdir -p "$PLAIN_DIR"
+install -m 0755 "$RELEASE_DIR/modesty" "$RELEASE_DIR/modesty-desktop" "$PLAIN_DIR/"
+codesign "${SIGN_ARGS[@]}" --identifier com.onyxisystems.modesty.cli "$PLAIN_DIR/modesty"
+codesign "${SIGN_ARGS[@]}" --identifier com.onyxisystems.modesty.desktop --entitlements "$ENTITLEMENTS" "$PLAIN_DIR/modesty-desktop"
+codesign --verify --strict "$PLAIN_DIR/modesty" "$PLAIN_DIR/modesty-desktop"
+
+# The app gets its own proof from Apple, so it also opens on a Mac that is offline.
+if [[ ${#NOTARY_AUTH[@]} -gt 0 ]]; then
+  ditto -c -k --keepParent "$APP_DIR" "$OUT_DIR/Modesty-app.zip"
+  notarize "$OUT_DIR/Modesty-app.zip"
+  rm -f "$OUT_DIR/Modesty-app.zip"
+  xcrun stapler staple "$APP_DIR"
+fi
 
 # 4. Create drag-to-Applications DMG
 ln -s /Applications "$DMG_STAGE/Applications"
@@ -117,11 +172,13 @@ hdiutil create \
   "$DMG_PATH" >/dev/null
 
 if [[ "$SIGN_IDENTITY" != "-" ]]; then
-  codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"
+  DMG_SIGN_ARGS=(--force --timestamp --sign "$SIGN_IDENTITY")
+  [[ -z "$SIGN_KEYCHAIN" ]] || DMG_SIGN_ARGS+=(--keychain "$SIGN_KEYCHAIN")
+  codesign "${DMG_SIGN_ARGS[@]}" "$DMG_PATH"
 fi
 
-if [[ -n "$NOTARIZE_PROFILE" ]]; then
-  xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARIZE_PROFILE" --wait
+if [[ ${#NOTARY_AUTH[@]} -gt 0 ]]; then
+  notarize "$DMG_PATH"
   xcrun stapler staple "$DMG_PATH"
 fi
 

@@ -11,6 +11,7 @@ use axum::{
 use modesty_core::ModestyRuntime;
 use tracing::info;
 
+mod abilities;
 mod attachments;
 pub mod attention;
 mod auth;
@@ -139,9 +140,9 @@ pub(crate) use web::{
     api_decide_stream, api_health, api_icon_dark_png, api_icon_light_png, api_icon_png,
     api_icon_svg, api_manifest, api_models, api_nous_usage, api_pairing, api_pairing_svg,
     api_personas, api_senses, api_set_model, api_status, api_sw_js, api_toggle_favorite_model,
-    api_voice_stt, api_voice_tts, api_voice_voices, extract_session_origin, root, AutoApproveReq,
-    ChatRequest, CreateSessionReq, DecideRequest, FeedbackRequest, SecretSetReq, SessionCreated,
-    SessionQuery, UploadedFile, WebhookRequest,
+    api_voice_status, api_voice_stt, api_voice_tts, api_voice_voices, extract_session_origin, root,
+    AutoApproveReq, ChatRequest, CreateSessionReq, DecideRequest, FeedbackRequest, SecretSetReq,
+    SessionCreated, SessionQuery, UploadedFile, WebhookRequest,
 };
 
 #[cfg(test)]
@@ -376,6 +377,7 @@ pub fn build_router_with_state(state: AppState) -> Router {
         )
         .route("/api/voice/stream", get(voice_stream::api_voice_stream_ws))
         .route("/api/voice/voices", get(api_voice_voices))
+        .route("/api/voice/status", get(api_voice_status))
         .route(
             "/api/ghosthand/pointer",
             get(voice_stream::api_ghosthand_pointer_get)
@@ -596,6 +598,31 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route(
             "/api/memory",
             json_limited(get(api_get_memory).post(api_save_memory)),
+        )
+        .route(
+            "/api/memory/import",
+            json_limited(post(abilities::api_memory_import)),
+        )
+        .route(
+            "/api/memory/import/hermes",
+            get(abilities::api_memory_import_hermes),
+        )
+        .route("/api/abilities", get(abilities::api_abilities))
+        .route(
+            "/api/abilities/web",
+            json_limited(post(abilities::api_abilities_web)),
+        )
+        .route(
+            "/api/abilities/web/try",
+            post(abilities::api_abilities_web_try),
+        )
+        .route(
+            "/api/abilities/web/key",
+            json_limited(post(abilities::api_abilities_web_key)),
+        )
+        .route(
+            "/api/abilities/browser",
+            json_limited(post(abilities::api_abilities_browser)),
         )
         .route("/api/plugins", get(api_plugins))
         .route("/api/connectors", get(connectors::api_connectors_list))
@@ -956,6 +983,13 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
     tokio::spawn(modesty_core::runtime::widget_lookup::keep_widgets_fresh(
         runtime.clone(),
     ));
+    tokio::spawn(
+        state
+            .setup
+            .engine
+            .clone()
+            .keep_managed_engine_running(runtime.clone()),
+    );
     let sites_boot_rt = runtime.clone();
     tokio::spawn(async move {
         if !sites_boot_rt.config.extension_controls.sites_enabled {
@@ -1090,11 +1124,11 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
     }
     wait_for_turns(&runtime).await; // turns without a connection here, such as from Telegram
                                     // The server has stopped: terminate tunnel workers, supervised site processes, and
-                                    // Barbatos engine subprocesses so they do not outlive the gateway.
+                                    // the local model server so they do not outlive the gateway.
     if let Err(err) = state.tunnel.stop().await {
         tracing::warn!("gateway tunnel shutdown error: {err:#}");
     }
-    state.setup.engine.stop().await;
+    state.setup.engine.shut_down().await;
     runtime.sites.shutdown_all().await;
     Ok(())
 }

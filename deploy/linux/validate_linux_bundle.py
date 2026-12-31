@@ -87,7 +87,7 @@ def validate_artifacts(out_dir: pathlib.Path) -> list[str]:
                 "bin/modesty",
                 "bin/modesty-desktop",
                 "share/modesty/desktop/renderer/index.html",
-                "share/modesty/data/model-recommendations.v1.json",
+                "share/modesty/data/model-recommendations.v2.json",
                 "share/applications/modesty.desktop",
                 "share/icons/hicolor/256x256/apps/modesty.png",
             ):

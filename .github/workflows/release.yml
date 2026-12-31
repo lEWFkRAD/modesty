@@ -139,7 +139,7 @@ jobs:
           foreach ($icon in @("icon.png", "icon-light.png")) {
             if (Test-Path "desktop/$icon") { Copy-Item -Force "desktop/$icon" "$zipStage/desktop/$icon" }
           }
-          foreach ($df in @("model-recommendations.v1.json", "model-recommendations.schema.v1.json")) {
+          foreach ($df in @("model-recommendations.v2.json", "model-recommendations.schema.v2.json")) {
             if (Test-Path "data/$df") { Copy-Item -Force "data/$df" "$zipStage/data/$df" }
           }
           $zipPath = "dist-installers/Modesty-$env:RELEASE_VERSION-windows-x64.zip"

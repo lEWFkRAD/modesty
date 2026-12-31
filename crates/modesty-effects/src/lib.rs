@@ -42,5 +42,8 @@ pub use shell::{
     path_contains_component_subsequence, terminate_process_group,
 };
 pub use ssrf::{is_blocked_ip, validate_public_url};
-pub use web::{format_search_results, parse_searxng_json, SearchApiKeys, WebSearchHit};
+pub use web::{
+    format_search_results, parse_searxng_json, try_search, try_search_key, SearchApiKeys,
+    SearchKeyProblem, WebSearchHit,
+};
 pub use web_cache::{WebCache, WEB_CACHE_TTL_SECS};

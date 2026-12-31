@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "dataset_version": "2026.12.24.1",
   "updated_at": "2026-12-24T00:00:00Z",
   "hf_repo": "lEWFkRAD/Barbatos-Packs",
@@ -17,7 +17,9 @@
       "min_vram_gib": 20.0,
       "min_ram_gib": 24.0,
       "min_disk_gib": 22.0,
-      "backends": ["cuda"],
+      "backends": [
+        "cuda"
+      ],
       "dflash2_pack_id": "muse-glimmer-1.5-30b-dflash2",
       "speed_label": "Very Fast",
       "quality_label": "Flagship Candidate",
@@ -37,7 +39,10 @@
       "min_vram_gib": 24.0,
       "min_ram_gib": 22.0,
       "min_disk_gib": 30.0,
-      "backends": ["cuda", "metal"],
+      "backends": [
+        "cuda",
+        "metal"
+      ],
       "dflash2_pack_id": "qwen4-35b-a3b-dflash2",
       "speed_label": "Fast",
       "quality_label": "Flagship Candidate",
@@ -58,7 +63,10 @@
       "min_unified_gib": 24.0,
       "min_ram_gib": 16.0,
       "min_disk_gib": 20.0,
-      "backends": ["cuda", "metal"],
+      "backends": [
+        "cuda",
+        "metal"
+      ],
       "dflash2_pack_id": null,
       "speed_label": "Moderate",
       "quality_label": "High",
@@ -71,8 +79,12 @@
       "tier_id": "nvidia-blackwell-96g",
       "vendor": "nvidia",
       "mem_class": "dedicated",
-      "arch_tags": ["sm_120"],
-      "gpu_patterns": ["RTX PRO 6000"],
+      "arch_tags": [
+        "sm_120"
+      ],
+      "gpu_patterns": [
+        "RTX PRO 6000"
+      ],
       "vram_gib_min": 80.0,
       "vram_gib_max": 256.0,
       "mac_silicon_tiers": [],
@@ -88,8 +100,12 @@
       "tier_id": "nvidia-blackwell-32g",
       "vendor": "nvidia",
       "mem_class": "dedicated",
-      "arch_tags": ["sm_120"],
-      "gpu_patterns": ["RTX 5090"],
+      "arch_tags": [
+        "sm_120"
+      ],
+      "gpu_patterns": [
+        "RTX 5090"
+      ],
       "vram_gib_min": 28.0,
       "vram_gib_max": 80.0,
       "mac_silicon_tiers": [],
@@ -105,8 +121,13 @@
       "tier_id": "nvidia-blackwell-16g",
       "vendor": "nvidia",
       "mem_class": "dedicated",
-      "arch_tags": ["sm_120"],
-      "gpu_patterns": ["RTX 5080", "RTX 5070 Ti"],
+      "arch_tags": [
+        "sm_120"
+      ],
+      "gpu_patterns": [
+        "RTX 5080",
+        "RTX 5070 Ti"
+      ],
       "vram_gib_min": 14.0,
       "vram_gib_max": 28.0,
       "mac_silicon_tiers": [],
@@ -122,8 +143,13 @@
       "tier_id": "nvidia-dgx-spark-128g",
       "vendor": "nvidia",
       "mem_class": "unified",
-      "arch_tags": ["sm_121"],
-      "gpu_patterns": ["DGX Spark", "GB10"],
+      "arch_tags": [
+        "sm_121"
+      ],
+      "gpu_patterns": [
+        "DGX Spark",
+        "GB10"
+      ],
       "vram_gib_min": 96.0,
       "vram_gib_max": 256.0,
       "mac_silicon_tiers": [],
@@ -139,8 +165,12 @@
       "tier_id": "nvidia-ada-24g",
       "vendor": "nvidia",
       "mem_class": "dedicated",
-      "arch_tags": ["sm_89"],
-      "gpu_patterns": ["RTX 4090"],
+      "arch_tags": [
+        "sm_89"
+      ],
+      "gpu_patterns": [
+        "RTX 4090"
+      ],
       "vram_gib_min": 20.0,
       "vram_gib_max": 32.0,
       "mac_silicon_tiers": [],
@@ -156,8 +186,12 @@
       "tier_id": "nvidia-ada-16g",
       "vendor": "nvidia",
       "mem_class": "dedicated",
-      "arch_tags": ["sm_89"],
-      "gpu_patterns": ["RTX 4080"],
+      "arch_tags": [
+        "sm_89"
+      ],
+      "gpu_patterns": [
+        "RTX 4080"
+      ],
       "vram_gib_min": 14.0,
       "vram_gib_max": 20.0,
       "mac_silicon_tiers": [],
@@ -173,8 +207,12 @@
       "tier_id": "nvidia-ampere-24g",
       "vendor": "nvidia",
       "mem_class": "dedicated",
-      "arch_tags": ["sm_86"],
-      "gpu_patterns": ["RTX 3090"],
+      "arch_tags": [
+        "sm_86"
+      ],
+      "gpu_patterns": [
+        "RTX 3090"
+      ],
       "vram_gib_min": 20.0,
       "vram_gib_max": 32.0,
       "mac_silicon_tiers": [],
@@ -190,8 +228,12 @@
       "tier_id": "nvidia-ampere-12g",
       "vendor": "nvidia",
       "mem_class": "dedicated",
-      "arch_tags": ["sm_86"],
-      "gpu_patterns": ["RTX 3060"],
+      "arch_tags": [
+        "sm_86"
+      ],
+      "gpu_patterns": [
+        "RTX 3060"
+      ],
       "vram_gib_min": 11.0,
       "vram_gib_max": 14.0,
       "mac_silicon_tiers": [],
@@ -207,8 +249,12 @@
       "tier_id": "nvidia-ampere-10g",
       "vendor": "nvidia",
       "mem_class": "dedicated",
-      "arch_tags": ["sm_86"],
-      "gpu_patterns": ["RTX 3080"],
+      "arch_tags": [
+        "sm_86"
+      ],
+      "gpu_patterns": [
+        "RTX 3080"
+      ],
       "vram_gib_min": 9.0,
       "vram_gib_max": 11.0,
       "mac_silicon_tiers": [],
@@ -224,11 +270,17 @@
       "tier_id": "apple-m4-max",
       "vendor": "apple",
       "mem_class": "unified",
-      "arch_tags": ["apple_m4"],
-      "gpu_patterns": ["Apple M4 Max"],
+      "arch_tags": [
+        "apple_m4"
+      ],
+      "gpu_patterns": [
+        "Apple M4 Max"
+      ],
       "vram_gib_min": 48.0,
       "vram_gib_max": 512.0,
-      "mac_silicon_tiers": ["m4_max"],
+      "mac_silicon_tiers": [
+        "m4_max"
+      ],
       "moe_expert_budget_gib": 42.0,
       "barbatos_profile_id": "apple-m4max-64g-unified-fallback-v1",
       "recommended_pack_ids": [
@@ -240,11 +292,17 @@
       "tier_id": "apple-m4-pro",
       "vendor": "apple",
       "mem_class": "unified",
-      "arch_tags": ["apple_m4"],
-      "gpu_patterns": ["Apple M4 Pro"],
+      "arch_tags": [
+        "apple_m4"
+      ],
+      "gpu_patterns": [
+        "Apple M4 Pro"
+      ],
       "vram_gib_min": 22.0,
       "vram_gib_max": 48.0,
-      "mac_silicon_tiers": ["m4_pro"],
+      "mac_silicon_tiers": [
+        "m4_pro"
+      ],
       "moe_expert_budget_gib": 18.0,
       "barbatos_profile_id": "apple-m4pro-24g-barbatos-metal-v1",
       "recommended_pack_ids": [
@@ -257,11 +315,17 @@
       "tier_id": "apple-m4-base",
       "vendor": "apple",
       "mem_class": "unified",
-      "arch_tags": ["apple_m4"],
-      "gpu_patterns": ["Apple M4"],
+      "arch_tags": [
+        "apple_m4"
+      ],
+      "gpu_patterns": [
+        "Apple M4"
+      ],
       "vram_gib_min": 14.0,
       "vram_gib_max": 22.0,
-      "mac_silicon_tiers": ["m4"],
+      "mac_silicon_tiers": [
+        "m4"
+      ],
       "moe_expert_budget_gib": 11.0,
       "barbatos_profile_id": null,
       "recommended_pack_ids": [
@@ -273,11 +337,19 @@
       "tier_id": "apple-m3-pro-max",
       "vendor": "apple",
       "mem_class": "unified",
-      "arch_tags": ["apple_m3"],
-      "gpu_patterns": ["Apple M3 Pro", "Apple M3 Max"],
+      "arch_tags": [
+        "apple_m3"
+      ],
+      "gpu_patterns": [
+        "Apple M3 Pro",
+        "Apple M3 Max"
+      ],
       "vram_gib_min": 18.0,
       "vram_gib_max": 512.0,
-      "mac_silicon_tiers": ["m3_pro", "m3_max"],
+      "mac_silicon_tiers": [
+        "m3_pro",
+        "m3_max"
+      ],
       "moe_expert_budget_gib": 16.0,
       "barbatos_profile_id": null,
       "recommended_pack_ids": [
@@ -290,11 +362,27 @@
       "tier_id": "apple-m1-m2-fallback",
       "vendor": "apple",
       "mem_class": "unified",
-      "arch_tags": ["apple_m1", "apple_m2", "apple_m3"],
-      "gpu_patterns": ["Apple M1", "Apple M2", "Apple M3"],
+      "arch_tags": [
+        "apple_m1",
+        "apple_m2",
+        "apple_m3"
+      ],
+      "gpu_patterns": [
+        "Apple M1",
+        "Apple M2",
+        "Apple M3"
+      ],
       "vram_gib_min": 8.0,
       "vram_gib_max": 512.0,
-      "mac_silicon_tiers": ["m1", "m1_pro", "m1_max", "m2", "m2_pro", "m2_max", "m3"],
+      "mac_silicon_tiers": [
+        "m1",
+        "m1_pro",
+        "m1_max",
+        "m2",
+        "m2_pro",
+        "m2_max",
+        "m3"
+      ],
       "moe_expert_budget_gib": null,
       "barbatos_profile_id": null,
       "recommended_pack_ids": [

@@ -113,7 +113,7 @@ $DataSrc = Join-Path $RepoRoot "data"
 if (Test-Path $DataSrc) {
     $StageData = Join-Path $StageDir "data"
     New-Item -ItemType Directory -Force -Path $StageData | Out-Null
-    foreach ($dataFile in @("model-recommendations.v1.json", "model-recommendations.schema.v1.json")) {
+    foreach ($dataFile in @("model-recommendations.v2.json", "model-recommendations.schema.v2.json")) {
         $srcFile = Join-Path $DataSrc $dataFile
         if (Test-Path $srcFile) {
             Copy-Item -Force $srcFile (Join-Path $StageData $dataFile)

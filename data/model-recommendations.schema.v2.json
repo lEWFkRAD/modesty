@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://modesty.onyxisystems.com/schemas/model-recommendations.schema.v1.json",
-  "title": "Modesty Barbatos Model Recommendations Dataset v1",
+  "$id": "https://modesty.onyxisystems.com/schemas/model-recommendations.schema.v2.json",
+  "title": "Modesty Model Recommendations Dataset v2",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -15,7 +15,7 @@
   "properties": {
     "schema_version": {
       "type": "integer",
-      "const": 1
+      "const": 2
     },
     "dataset_version": {
       "type": "string",
@@ -39,7 +39,6 @@
           "pack_id",
           "display_name",
           "family",
-          "barbatos_arch",
           "served_model_id",
           "hf_subpath",
           "filename",
@@ -65,7 +64,14 @@
           },
           "family": {
             "type": "string",
-            "enum": ["muse_glimmer", "qwen4", "compact"]
+            "minLength": 1
+          },
+          "engine": {
+            "type": "string",
+            "enum": [
+              "barbatos",
+              "llama_cpp"
+            ]
           },
           "barbatos_arch": {
             "type": "string",
@@ -74,6 +80,14 @@
           "served_model_id": {
             "type": "string",
             "minLength": 1
+          },
+          "hf_repo": {
+            "type": "string",
+            "minLength": 3
+          },
+          "hf_revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$"
           },
           "hf_subpath": {
             "type": "string",
@@ -90,6 +104,65 @@
           "size_bytes": {
             "type": "integer",
             "minimum": 1
+          },
+          "vision": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "hf_subpath",
+              "filename",
+              "sha256",
+              "size_bytes"
+            ],
+            "properties": {
+              "hf_subpath": {
+                "type": "string",
+                "minLength": 1
+              },
+              "filename": {
+                "type": "string",
+                "pattern": "\\.gguf$"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{64}$"
+              },
+              "size_bytes": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          },
+          "llama": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "context_tokens",
+              "parallel_chats",
+              "cache_type"
+            ],
+            "properties": {
+              "context_tokens": {
+                "type": "integer",
+                "minimum": 4096,
+                "maximum": 262144
+              },
+              "parallel_chats": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8
+              },
+              "cache_type": {
+                "type": "string",
+                "enum": [
+                  "f16",
+                  "q8_0"
+                ]
+              },
+              "vision_on_cpu": {
+                "type": "boolean"
+              }
+            }
           },
           "min_vram_gib": {
             "type": "number",
@@ -112,11 +185,18 @@
             "minItems": 1,
             "items": {
               "type": "string",
-              "enum": ["cuda", "metal", "cpu"]
+              "enum": [
+                "cuda",
+                "metal",
+                "cpu"
+              ]
             }
           },
           "dflash2_pack_id": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "speed_label": {
             "type": "string",
@@ -132,9 +212,45 @@
           },
           "status": {
             "type": "string",
-            "enum": ["verified", "candidate", "deprecated"]
+            "enum": [
+              "verified",
+              "candidate",
+              "deprecated"
+            ]
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "engine": {
+                  "const": "llama_cpp"
+                }
+              },
+              "required": [
+                "engine"
+              ]
+            },
+            "then": {
+              "required": [
+                "hf_repo",
+                "hf_revision",
+                "llama"
+              ],
+              "properties": {
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-fA-F]{64}$"
+                }
+              }
+            },
+            "else": {
+              "required": [
+                "barbatos_arch"
+              ]
+            }
+          }
+        ]
       }
     },
     "hardware_tiers": {
@@ -163,11 +279,20 @@
           },
           "vendor": {
             "type": "string",
-            "enum": ["nvidia", "apple", "cpu", "any"]
+            "enum": [
+              "nvidia",
+              "apple",
+              "cpu",
+              "any"
+            ]
           },
           "mem_class": {
             "type": "string",
-            "enum": ["dedicated", "unified", "cpu"]
+            "enum": [
+              "dedicated",
+              "unified",
+              "cpu"
+            ]
           },
           "arch_tags": {
             "type": "array",
@@ -196,11 +321,17 @@
             }
           },
           "moe_expert_budget_gib": {
-            "type": ["number", "null"],
+            "type": [
+              "number",
+              "null"
+            ],
             "minimum": 0
           },
           "barbatos_profile_id": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "recommended_pack_ids": {
             "type": "array",

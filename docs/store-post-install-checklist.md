@@ -37,7 +37,7 @@ MOD/version" below stays `PENDING` — do not backfill it from a local build.
 
 ## 2. Engine download & verify
 
-The engine (Barbatos) is downloaded on first run — it is **not** bundled in the `.msix`
+The engine (llama.cpp) is downloaded on first run — it is **not** bundled in the `.msix`
 (`build-msix.ps1` fails the build if a `.basalt`/`.gguf`/`.bin`/`.onnx` file leaks into staging).
 
 - [ ] First launch triggers the model-pack download and shows progress (no silent hang).

@@ -19,7 +19,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::updates::{install_staged_binary, is_newer_version, sha256_file};
+use crate::updates::{install_staged_binary, is_newer_version, parse_semver_loose, sha256_file};
 
 /// Default public GitHub repository hosting Modesty release builds.
 pub const DEFAULT_GITHUB_REPO: &str = "lEWFkRAD/modesty";
@@ -546,6 +546,33 @@ pub async fn check_github_release(
 }
 
 /// Check GitHub Releases for a specific `(target_os, target_arch)` pair.
+/// Whether a release tag names a version (`v1.2.3`), not something else such as a dated upload.
+fn is_version_tag(tag: &str) -> bool {
+    parse_semver_loose(tag).is_some()
+}
+
+async fn list_github_releases(
+    client: &reqwest::Client,
+    api_base: &str,
+    repo_slug: &str,
+    token: Option<&str>,
+) -> Result<Vec<GithubApiRelease>> {
+    let list_url = format!("{api_base}/repos/{repo_slug}/releases?per_page=30");
+    let resp = apply_github_headers(client.get(&list_url), token, true)
+        .send()
+        .await
+        .with_context(|| format!("failed to list GitHub releases for {repo_slug}"))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        bail!(
+            "no published GitHub release found for {repo_slug} (HTTP {status}). Visit https://github.com/{repo_slug}/releases"
+        );
+    }
+    resp.json()
+        .await
+        .context("invalid JSON in GitHub releases list response")
+}
+
 pub async fn check_github_release_for_target(
     repo: &str,
     current_version: &str,
@@ -565,26 +592,24 @@ pub async fn check_github_release_for_target(
         .with_context(|| format!("failed to reach GitHub Releases for {repo_slug}"))?;
 
     let release: GithubApiRelease = if resp.status().is_success() {
-        resp.json()
-            .await
-            .context("invalid JSON in GitHub latest release response")?
-    } else if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        let list_url = format!("{api_base}/repos/{repo_slug}/releases?per_page=10");
-        let list_resp = apply_github_headers(client.get(&list_url), token, true)
-            .send()
-            .await
-            .with_context(|| format!("failed to list GitHub releases for {repo_slug}"))?;
-        if !list_resp.status().is_success() {
-            let status = list_resp.status();
-            bail!(
-                "no published GitHub release found for {repo_slug} (HTTP {status}). Visit https://github.com/{repo_slug}/releases"
-            );
-        }
-        let releases: Vec<GithubApiRelease> = list_resp
+        let latest: GithubApiRelease = resp
             .json()
             .await
-            .context("invalid JSON in GitHub releases list response")?;
-        releases
+            .context("invalid JSON in GitHub latest release response")?;
+        if is_version_tag(&latest.tag_name) {
+            latest
+        } else {
+            // A single file somebody put up under another name is not an update. Look behind it
+            // for the newest real version.
+            list_github_releases(&client, &api_base, &repo_slug, token)
+                .await?
+                .into_iter()
+                .find(|r| !r.draft && !r.prerelease && is_version_tag(&r.tag_name))
+                .unwrap_or(latest)
+        }
+    } else if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        list_github_releases(&client, &api_base, &repo_slug, token)
+            .await?
             .into_iter()
             .find(|r| !r.draft)
             .ok_or_else(|| {
@@ -643,7 +668,8 @@ pub async fn check_github_release_for_target(
         desktop_assets_matched.and_then(|a| find_checksum_asset_url(&release.assets, &a.name));
     let desktop_assets_archive = desktop_assets_matched.map(to_release_asset);
 
-    let update_available = is_newer_version(current_version, None, &latest_version, None);
+    let update_available =
+        is_version_tag(&tag_name) && is_newer_version(current_version, None, &latest_version, None);
 
     Ok(GithubReleaseCheck {
         repo: repo_slug,
@@ -1010,6 +1036,21 @@ fn default_desktop_assets_dir() -> PathBuf {
         .join("desktop")
 }
 
+/// Names the package a program belongs to when its parts must not be replaced one by one.
+///
+/// A signed Mac app stops matching its signature when one file in it changes, and Windows lets
+/// nobody write into the folder of an installed MSIX package.
+fn sealed_package(program: &Path) -> Option<&'static str> {
+    let path = program.to_string_lossy().replace('\\', "/").to_lowercase();
+    if path.contains(".app/contents/macos/") {
+        Some("a Mac app")
+    } else if path.contains("/windowsapps/") {
+        Some("a Windows app package")
+    } else {
+        None
+    }
+}
+
 /// Download, SHA-256 verify (when checksum is available), `--version` smoke-test, and atomically
 /// install the `modesty` CLI/TUI binary AND (when enabled & present) the `modesty-desktop` native
 /// GUI binary + desktop frontend assets described by `check`.
@@ -1051,6 +1092,14 @@ pub async fn install_github_release(
         Some(p) => p,
         None => std::env::current_exe().context("cannot determine current executable path")?,
     };
+    if let Some(kind) = sealed_package(&dest_bin) {
+        bail!(
+            "This copy of Modesty is part of {kind}, which only works in one piece. \
+             Download {} and install it over this one: {}",
+            check.tag_name,
+            check.html_url
+        );
+    }
     let parent = dest_bin.parent().ok_or_else(|| {
         anyhow::anyhow!("invalid destination binary path: {}", dest_bin.display())
     })?;
@@ -1252,9 +1301,7 @@ pub async fn install_github_release(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    #[cfg(unix)]
     use tokio::net::TcpListener;
 
     #[test]
@@ -1373,6 +1420,22 @@ mod tests {
             Some(h1)
         );
         assert!(parse_sha256_from_checksum_text(&sums, "modesty-Windows-X64.exe").is_none());
+    }
+
+    #[test]
+    fn programs_inside_a_package_are_not_replaced_one_by_one() {
+        for (path, sealed) in [
+            ("/Applications/Modesty.app/Contents/MacOS/modesty", true),
+            (
+                r"C:\Program Files\WindowsApps\Onyx.Modesty_1.0.0.0_x64__abc\modesty.exe",
+                true,
+            ),
+            ("/home/me/.local/bin/modesty", false),
+            (r"C:\Users\me\Modesty\modesty.exe", false),
+            ("/Users/me/my.apps/modesty", false),
+        ] {
+            assert_eq!(sealed_package(Path::new(path)).is_some(), sealed, "{path}");
+        }
     }
 
     #[test]
@@ -1586,6 +1649,54 @@ mod tests {
         }
         assert!(saw_completed);
         srv.abort();
+    }
+
+    /// Answers `/releases/latest` with the first release and the list with all of them.
+    async fn serve_releases(releases: serde_json::Value) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let body = if String::from_utf8_lossy(&buf[..n]).contains("/releases/latest") {
+                    releases[0].to_string()
+                } else {
+                    releases.to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        base_url
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_is_not_a_version_is_no_update_and_hides_none() {
+        let upload = serde_json::json!({
+            "tag_name": "windows-installer-2026-12-30", "draft": false, "prerelease": false,
+            "assets": []
+        });
+        let base = serve_releases(serde_json::json!([upload])).await;
+        let check = check_github_release("lEWFkRAD/modesty", "1.0.0", None, Some(&base))
+            .await
+            .unwrap();
+        assert!(!check.update_available);
+
+        let base = serve_releases(serde_json::json!([
+            upload,
+            { "tag_name": "v1.1.0-rc1", "draft": false, "prerelease": true, "assets": [] },
+            { "tag_name": "v1.0.1", "draft": false, "prerelease": false, "assets": [] }
+        ]))
+        .await;
+        let check = check_github_release("lEWFkRAD/modesty", "1.0.0", None, Some(&base))
+            .await
+            .unwrap();
+        assert!(check.update_available);
+        assert_eq!(check.tag_name, "v1.0.1");
     }
 
     #[cfg(unix)]

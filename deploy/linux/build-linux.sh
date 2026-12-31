@@ -96,7 +96,7 @@ mkdir -p "$TAR_STAGE/bin" "$TAR_STAGE/share/modesty/data" "$TAR_STAGE/share/appl
 install -m 0755 "$RELEASE_DIR/modesty" "$TAR_STAGE/bin/modesty"
 install -m 0755 "$RELEASE_DIR/modesty-desktop" "$TAR_STAGE/bin/modesty-desktop"
 stage_desktop_assets "$TAR_STAGE/share/modesty/desktop"
-for df in model-recommendations.v1.json model-recommendations.schema.v1.json; do
+for df in model-recommendations.v2.json model-recommendations.schema.v2.json; do
   if [[ -f "$REPO_ROOT/data/$df" ]]; then
     cp -a "$REPO_ROOT/data/$df" "$TAR_STAGE/share/modesty/data/$df"
   fi
@@ -189,7 +189,7 @@ if [[ "$SKIP_DEB" -eq 0 ]] && command -v dpkg-deb >/dev/null 2>&1; then
   install -m 0755 "$RELEASE_DIR/modesty" "$DEB_STAGE/usr/bin/modesty"
   install -m 0755 "$RELEASE_DIR/modesty-desktop" "$DEB_STAGE/usr/bin/modesty-desktop"
   stage_desktop_assets "$DEB_STAGE/usr/share/modesty/desktop"
-  for df in model-recommendations.v1.json model-recommendations.schema.v1.json; do
+  for df in model-recommendations.v2.json model-recommendations.schema.v2.json; do
     if [[ -f "$REPO_ROOT/data/$df" ]]; then
       cp -a "$REPO_ROOT/data/$df" "$DEB_STAGE/usr/share/modesty/data/$df"
     fi
@@ -213,8 +213,8 @@ Maintainer: Onyx Intelligence Systems LLC <hello@onyxisystems.com>
 Homepage: https://onyxisystems.com/modesty/
 Depends: libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, libgtk-3-0
 Description: Modesty Desktop local-first AI workspace
- Local-first AI desktop workspace and CLI paired with Barbatos on hardware
- you own. Model weights are fetched and SHA-256 verified on first run.
+ Local-first AI desktop workspace and CLI that runs a model on hardware you
+ own. The model is downloaded and SHA-256 verified on first run.
 EOF
 
   chmod 0755 "$DEB_STAGE" "$DEB_STAGE/DEBIAN"

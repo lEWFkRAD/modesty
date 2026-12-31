@@ -20,6 +20,7 @@ pub use registry::{compact_tool_schema, McpClient, PluginRegistry};
 pub use stdio::McpStdioClient;
 pub use types::{
     PluginManifest, PluginOAuthConfig, PluginStatusInfo, PluginToolDef, PluginTransport,
+    THIS_PROGRAM,
 };
 
 /// How long one request to a plugin may take. A call to a plugin that is still starting waits

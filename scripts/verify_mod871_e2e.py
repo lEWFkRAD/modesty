@@ -31,7 +31,16 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DATASET_PATH = REPO_ROOT / "data" / "model-recommendations.v1.json"
+DATASET_PATH = (
+    REPO_ROOT / "crates/modesty-core/testdata/barbatos-recommendations.json"
+)
+
+
+def load_barbatos_dataset() -> dict[str, Any]:
+    """The last list with Barbatos packs, dated so that it wins over the shipped one."""
+    dataset = json.loads(DATASET_PATH.read_text(encoding="utf-8"))
+    dataset["dataset_version"] = "2099.12.21.1"
+    return dataset
 
 
 def free_port() -> int:
@@ -382,7 +391,7 @@ def run_mock_profile(modesty_bin: Path, profile_name: str, keep_tmp: bool) -> di
         write_mock_barbatos(mock_barbatos, launch_log, reply_tag)
 
         probe, pack_id = mock_hardware_profile(profile_name, packs_dir)
-        dataset = json.loads(DATASET_PATH.read_text(encoding="utf-8"))
+        dataset = load_barbatos_dataset()
         dataset["dataset_version"] = "2099.12.21.1"
         pack_entry = next(p for p in dataset["packs"] if p["pack_id"] == pack_id)
         pack_bytes = f"BASALTMF-MOCK-{profile_name}-{pack_id}".encode("utf-8")
@@ -401,6 +410,10 @@ def run_mock_profile(modesty_bin: Path, profile_name: str, keep_tmp: bool) -> di
             env["MODESTY_BARBATOS_CONFIG_DIR"] = str(barbatos_cfg)
             env["MODESTY_PACKS_DIR"] = str(packs_dir)
             env["MODESTY_OFFLINE"] = "1"
+
+            (data_dir / "model-recommendations.json").write_text(
+                json.dumps(dataset, indent=2), encoding="utf-8"
+            )
 
             # 1. Verify hardware inspection + dataset filtering via `modesty setup --list-only --json`.
             list_proc = subprocess.run(
@@ -590,6 +603,9 @@ def run_live(modesty_bin: Path, barbatos_bin: Path, pack_id: str | None) -> dict
         packs_dir.mkdir(parents=True, exist_ok=True)
         env["MODESTY_DATA_DIR"] = str(data_dir)
         env["MODESTY_PACKS_DIR"] = str(packs_dir)
+        cached_list = data_dir / "model-recommendations.json"
+        if not cached_list.exists():
+            cached_list.write_text(json.dumps(load_barbatos_dataset(), indent=2), encoding="utf-8")
         env.setdefault("MODESTY_BARBATOS_CONFIG_DIR", str(tmp / "barbatos-cfg"))
 
         list_proc = subprocess.run(

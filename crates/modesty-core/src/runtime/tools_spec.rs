@@ -906,7 +906,8 @@ impl ModestyRuntime {
             plugins.openai_tool_specs_compact(Some(&eager))
         };
         let filtered = Self::filter_plugin_specs_for_scope(plugin_specs, scope);
-        let allow_web_egress = scope.is_none_or(|s| s.allow_web_egress);
+        let allow_web_egress =
+            self.effects.web_enabled() && scope.is_none_or(|s| s.allow_web_egress);
         let proprio_enabled = self.senses.proprio_config().enabled;
         // MOD-262: disabled extension domains hide their tools from the full catalog too.
         let controls_clean = allow_web_egress
@@ -989,7 +990,8 @@ impl ModestyRuntime {
             return self.all_tool_specs_cow_for_scope(scope).await;
         }
 
-        let allow_web_egress = scope.is_none_or(|s| s.allow_web_egress);
+        let allow_web_egress =
+            self.effects.web_enabled() && scope.is_none_or(|s| s.allow_web_egress);
         let plugins_locked_empty =
             scope.is_some_and(|s| s.restrict_plugins && s.enabled_plugins.is_empty());
         let eager = self.effective_eager_plugins_for_scope(scope);

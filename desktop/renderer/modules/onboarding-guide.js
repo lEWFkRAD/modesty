@@ -66,7 +66,7 @@
     {
       num: '01',
       title: 'How Modesty Works on Your Machine',
-      body: 'Modesty runs an AI workspace locally against Barbatos (or any OpenAI-compatible server you choose). Your conversations live in a local SQLite database. With a local engine, your prompts stay on this computer too. If you pick a hosted server such as Modesty Pro, they go to that server.',
+      body: 'Modesty is an AI workspace on this computer. It works with the model that setup installs here, or with any OpenAI-compatible server you choose. Your conversations live in a local SQLite database. With a local engine, your prompts stay on this computer too. If you pick a hosted server such as Modesty Pro, they go to that server.',
       bullets: [
         'Start with read-only prompts to inspect files, summarize notes, or draft plans.',
         'Switch between quick replies and deeper reasoning using the Thinking Depth control in the composer.',
@@ -111,7 +111,7 @@
       title: 'Tool-Integrated Reasoning (TIR): Inner Loop vs Outer Membrane',
       body: 'Many agent harnesses send every ls, grep, file read, calculation, and unit test through an outer HTTP tool call. Each hop adds latency and can cost KV cache reuse.',
       bullets: [
-        'Inner Loop (Barbatos decode loop, tir_mode = "kernel_merge"): read-only inspection (fs_inspect, kb_recall, sys_probe), math (python_calc), and shadow testing (sandbox_shell, sandbox_patch, sandbox_test, sandbox_diff) run inside one streaming decode turn.',
+        'Inner Loop (only with the Barbatos engine, tir_mode = "kernel_merge"): read-only inspection (fs_inspect, kb_recall, sys_probe), math (python_calc), and shadow testing (sandbox_shell, sandbox_patch, sandbox_test, sandbox_diff) run inside one streaming decode turn.',
         'Outer Membrane (Modesty in Rust): owns persistent file writes, terminal execution, encrypted secrets, SSRF-blocked fetches, approval queues, and SHA-256 hash-chained audit logging.',
         'Fallback Modes: set tir_mode = "intercept" for proxy capture or tir_mode = "off" to run Modesty outer tools against any standard OpenAI-compatible server (vLLM, llama.cpp, SGLang, or cloud APIs).',
         'Live Visibility: expand the ReasoningPanel during or after a turn to inspect TIR hop pills, tool summaries, and elapsed timing.',
@@ -133,7 +133,7 @@
       title: 'KV Prefix Preservation & Prompt Hygiene',
       body: 'Local inference speed depends on keeping the KV prefix cache hot across multi-round turns.',
       bullets: [
-        'Frozen Turn Prefix: SOUL.md, USER.md, and MEMORY.md load once at turn start and stay frozen across tool rounds so Barbatos reuses cached prompt blocks.',
+        'Frozen Turn Prefix: SOUL.md, USER.md, and MEMORY.md load once at turn start and stay frozen across tool rounds so the engine reuses cached prompt blocks.',
         'Outer KV-Fold: completed turns strip old reasoning traces and fold oversized stale tool outputs while keeping the active turn verbatim.',
         'Best Practice: treat MEMORY.md as a compact routing index and place long project notes in separate files read on demand.',
       ],
@@ -174,7 +174,7 @@
       items: [
         {
           title: 'In-loop TIR (kernel_merge)',
-          text: 'Barbatos runs read, search, calc, and shadow-test hops inside the decode loop while Modesty gates side effects in Rust.',
+          text: 'The Barbatos engine runs read, search, calc, and shadow-test hops inside the decode loop while Modesty gates side effects in Rust.',
         },
         {
           title: 'Zero-PII RSI telemetry',
@@ -283,7 +283,7 @@
           <div class="guide-compare-row guide-compare-head" role="row">
             <div role="columnheader">Area</div>
             <div role="columnheader">Typical Cloud Provider</div>
-            <div role="columnheader">Local Modesty + Barbatos</div>
+            <div role="columnheader">Local Modesty</div>
           </div>
           ${LOCAL_VS_CLOUD_ROWS.map((row) => `
             <div class="guide-compare-row" role="row">

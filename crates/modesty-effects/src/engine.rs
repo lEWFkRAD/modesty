@@ -23,6 +23,7 @@ use chrono::Utc;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
@@ -99,6 +100,7 @@ pub struct EffectEngine {
     backup_root: Option<PathBuf>,
     pending: Mutex<Vec<PendingApproval>>,
     search_keys: RwLock<SearchApiKeys>,
+    web_off: AtomicBool,
     web_cache: Arc<WebCache>,
     hooks: HookEngine,
 }
@@ -128,9 +130,29 @@ impl EffectEngine {
             backup_root,
             pending: Mutex::new(Vec::new()),
             search_keys: RwLock::new(SearchApiKeys::default()),
+            web_off: AtomicBool::new(false),
             web_cache,
             hooks,
         }
+    }
+
+    /// Whether Modesty may search the web and read pages at all. The user's switch: it holds for
+    /// every chat, whatever a scope or the policy allows.
+    pub fn web_enabled(&self) -> bool {
+        !self.web_off.load(Ordering::Relaxed)
+    }
+
+    fn web_or_off(&self) -> Result<()> {
+        if self.web_enabled() {
+            return Ok(());
+        }
+        Err(anyhow!(
+            "The user has turned the web off for Modesty (Settings, Abilities). Answer without it, or ask them to turn it on."
+        ))
+    }
+
+    pub fn set_web_enabled(&self, on: bool) {
+        self.web_off.store(!on, Ordering::Relaxed);
     }
 
     pub fn set_search_keys(&self, keys: SearchApiKeys) {
@@ -656,6 +678,7 @@ impl EffectEngine {
         domain: Option<&str>,
         recency: Option<&str>,
     ) -> Result<String> {
+        self.web_or_off()?;
         let keys = self.search_keys();
         web_search_cascade(query, count, domain, recency, &keys, &self.web_cache).await
     }
@@ -1183,6 +1206,7 @@ impl EffectEngine {
                 ))
             }
             EffectRequest::WebSearch { query, count } => {
+                self.web_or_off()?;
                 let keys = self.search_keys();
                 web_search_cascade(query, *count, None, None, &keys, &self.web_cache).await
             }
@@ -1192,6 +1216,7 @@ impl EffectEngine {
                 domain,
                 recency,
             } => {
+                self.web_or_off()?;
                 let keys = self.search_keys();
                 web_search_cascade(
                     query,
@@ -1203,7 +1228,10 @@ impl EffectEngine {
                 )
                 .await
             }
-            EffectRequest::WebFetch { url } => web_fetch(url, &self.web_cache).await,
+            EffectRequest::WebFetch { url } => {
+                self.web_or_off()?;
+                web_fetch(url, &self.web_cache).await
+            }
         }
     }
 

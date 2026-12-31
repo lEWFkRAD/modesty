@@ -10,6 +10,12 @@ import subprocess
 import sys
 
 
+ENTITLEMENTS = {
+    "com.apple.security.device.audio-input": True,
+    "com.apple.security.device.camera": True,
+}
+
+
 def sha256_file(path: pathlib.Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -40,6 +46,18 @@ def validate_scaffolding(macos_dir: pathlib.Path) -> list[str]:
         for k, v in expected.items():
             if data.get(k) != v:
                 errs.append(f"Info.plist {k}: expected {v!r}, got {data.get(k)!r}")
+        # macOS refuses the microphone and camera to an app that does not say why it wants them.
+        for k in ("NSMicrophoneUsageDescription", "NSCameraUsageDescription"):
+            if not data.get(k):
+                errs.append(f"Info.plist {k} is missing")
+    entitlements_path = macos_dir / "Modesty.entitlements"
+    try:
+        entitlements = plistlib.loads(entitlements_path.read_bytes())
+    except Exception as exc:  # noqa: BLE001
+        errs.append(f"invalid {entitlements_path}: {exc}")
+    else:
+        if entitlements != ENTITLEMENTS:
+            errs.append(f"Modesty.entitlements: expected {ENTITLEMENTS}, got {entitlements}")
     if not script_path.is_file():
         errs.append(f"missing {script_path}")
     else:
@@ -61,7 +79,7 @@ def validate_out_dir(out_dir: pathlib.Path) -> list[str]:
             "Contents/MacOS/modesty",
             "Contents/Resources/Modesty.icns",
             "Contents/Resources/desktop/renderer/index.html",
-            "Contents/Resources/data/model-recommendations.v1.json",
+            "Contents/Resources/data/model-recommendations.v2.json",
         ):
             if not (app / rel).is_file():
                 errs.append(f"Modesty.app missing {rel}")
@@ -70,6 +88,13 @@ def validate_out_dir(out_dir: pathlib.Path) -> list[str]:
         cs = subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], capture_output=True, text=True)
         if cs.returncode != 0:
             errs.append(f"codesign verify failed: {cs.stderr.strip()}")
+        info = subprocess.run(["codesign", "-d", "--verbose=2", str(app)], capture_output=True, text=True)
+        if "runtime" not in info.stderr:
+            errs.append("Modesty.app is signed without the hardened runtime, which Apple's check requires")
+        ents = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", str(app)], capture_output=True)
+        signed_with = plistlib.loads(ents.stdout) if ents.stdout.strip() else {}
+        if signed_with != ENTITLEMENTS:
+            errs.append(f"Modesty.app entitlements: expected {ENTITLEMENTS}, got {signed_with}")
         ver = subprocess.run([str(app / "Contents/MacOS/modesty"), "--version"], capture_output=True, text=True)
         if ver.returncode != 0 or "modesty" not in ver.stdout.lower():
             errs.append(f"bundled modesty --version failed: {ver.stdout} {ver.stderr}")

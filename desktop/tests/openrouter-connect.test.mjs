@@ -158,6 +158,34 @@ test('the model changes only when the user asks for it', async () => {
   assert.doesNotMatch(s.el.innerHTML, /data-or="free"/);
 });
 
+test('where no model fits on the computer, connecting is the main button', async () => {
+  const s = load({ [START]: browser, [STATUS]: [200, { status: 'connected' }], 'POST /api/model': [200, { ok: true, active_model: FREE }] });
+  const button = (html, act) => html.match(new RegExp(`class="([^"]+)" data-or="${act}"`))?.[1];
+  assert.equal(button(s.el.innerHTML, 'start'), 'comm-key-ghost', 'an extra elsewhere');
+
+  // Like the real screens: told of a change, it draws itself again and mounts anew.
+  let el = null;
+  let drawn = 0;
+  const draw = () => {
+    if (el) el.isConnected = false;
+    el = fakeElement();
+    drawn += 1;
+    assert.ok(drawn < 10, 'drawing again must not go on for ever');
+    s.or.mount(el, { apiFetch: s.apiFetch, style: 'setup', needed: true, onChange: draw });
+  };
+  draw();
+  assert.equal(button(el.innerHTML, 'start'), 'comm-key-primary');
+  await el.press('start');
+  await s.tick();
+  assert.equal(drawn, 2);
+  assert.match(el.innerHTML, /OpenRouter is connected\.<\/strong> One more step/);
+  assert.equal(button(el.innerHTML, 'free'), 'comm-key-primary');
+  assert.equal(s.or.inUse(), false);
+  await el.press('free');
+  assert.equal(s.or.inUse(), true);
+  assert.doesNotMatch(el.innerHTML, /One more step/);
+});
+
 test('setup and settings show the same sign-in', async () => {
   const s = load({ [START]: browser });
   const other = fakeElement();

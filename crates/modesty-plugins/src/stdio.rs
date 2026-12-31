@@ -8,7 +8,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 
 use crate::cua_telemetry::{parse_cua_timings, CuaClockSample};
-use crate::types::{PluginManifest, PluginToolDef};
+use crate::types::{PluginManifest, PluginToolDef, THIS_PROGRAM};
 use crate::{MAX_MCP_MESSAGE_BYTES, MCP_STDIO_RPC_TIMEOUT};
 
 // ---------------------------------------------------------------------------
@@ -106,7 +106,12 @@ impl McpStdioClient {
         manifest: &PluginManifest,
         resolved_env: &BTreeMap<String, String>,
     ) -> Result<Self> {
-        let mut cmd = tokio::process::Command::new(&manifest.command);
+        let mut cmd = if manifest.command == THIS_PROGRAM {
+            let program = std::env::current_exe().context("where this program is")?;
+            tokio::process::Command::new(program)
+        } else {
+            tokio::process::Command::new(&manifest.command)
+        };
         cmd.args(&manifest.args);
         if let Some(ref raw_cwd) = manifest.cwd {
             let trimmed = raw_cwd.trim();

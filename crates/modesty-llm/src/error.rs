@@ -38,6 +38,11 @@ pub enum LlmError {
     #[error("{provider} request failed: {message}")]
     Transport { provider: String, message: String },
 
+    /// Nothing answers at the local model's address: none is set up yet, or it is not running.
+    /// People read this in the chat, so it says what to do instead of naming addresses.
+    #[error("No model is running on this computer. Open Settings to download one or to connect OpenRouter. If you set one up already, it may still be starting: press Retry.")]
+    LocalModelNotRunning { provider: String },
+
     /// Request was cancelled before completion.
     #[error("LLM request cancelled")]
     Cancelled,
@@ -75,7 +80,10 @@ impl LlmError {
     /// that is safe to retry automatically with backoff.
     pub fn is_retryable_transient(&self) -> bool {
         match self {
-            Self::Timeout { .. } | Self::StreamStalled { .. } | Self::Transport { .. } => true,
+            Self::Timeout { .. }
+            | Self::StreamStalled { .. }
+            | Self::Transport { .. }
+            | Self::LocalModelNotRunning { .. } => true,
             Self::HttpStatus { status, .. } => {
                 matches!(
                     status,

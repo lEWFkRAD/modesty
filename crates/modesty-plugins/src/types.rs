@@ -14,6 +14,10 @@ pub enum PluginTransport {
     Http,
 }
 
+/// As a manifest's `command`: this very program. A path would go stale with the next update, or
+/// when somebody moves the app.
+pub const THIS_PROGRAM: &str = "@modesty";
+
 fn default_true() -> bool {
     true
 }
@@ -32,7 +36,7 @@ pub struct PluginOAuthConfig {
     pub expires_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PluginManifest {
     pub name: String,
     #[serde(default)]
@@ -100,6 +104,22 @@ pub struct PluginStatusInfo {
     pub read_only_count: usize,
     pub write_count: usize,
     pub last_error: Option<String>,
+}
+
+impl PluginManifest {
+    /// This program as a plugin works in the same data folder as the gateway, wherever that
+    /// folder is today: a portable copy can move between two starts.
+    pub fn in_data_dir_of(mut self, plugins_dir: &std::path::Path) -> Self {
+        if self.command == THIS_PROGRAM {
+            if let Some(data_dir) = plugins_dir.parent() {
+                self.env.insert(
+                    "MODESTY_DATA_DIR".to_string(),
+                    data_dir.to_string_lossy().to_string(),
+                );
+            }
+        }
+        self
+    }
 }
 
 impl PluginToolDef {

@@ -20,7 +20,7 @@
 
   const CHATS_OPEN_KEY = 'modesty_chats_open';
   const NARROW = '(max-width: 1000px)';
-  const SETTINGS_VIEWS = new Set(['settings', 'appearance', 'memory', 'rsi', 'gateways', 'plugins', 'audit', 'approvals', 'devices', 'about']);
+  const SETTINGS_VIEWS = new Set(['settings', 'abilities', 'appearance', 'memory', 'rsi', 'gateways', 'plugins', 'audit', 'approvals', 'devices', 'about']);
 
   const ICONS = {
     chats: '<path d="M3 3.500h10A1.500 1.500 0 0114.500 5v6a1.500 1.500 0 01-1.500 1.500H6.500L3 15v-2.500A1.500 1.500 0 011.500 11V5A1.500 1.500 0 013 3.500z"/>',
@@ -49,13 +49,14 @@
 
   const mods = () => window.StudioModules || {};
   // `press` names the control that already does the work; it also says whether the tool is on.
+  // `there` leaves a tool out where it cannot work.
   const TOOLS = [
     { group: 'Yours', id: 'running', label: "What's running", run: () => showDeck('running', true) },
     { group: 'Yours', id: 'websites', label: 'My websites', keys: 'Ctrl+Shift+S', run: () => mods().SitesPanel?.open?.() },
     { group: 'With this chat', id: 'split', label: 'Two chats at once', keys: 'Ctrl+Shift+D', chat: true, run: () => mods().SplitChat?.toggle?.() },
     { group: 'With this chat', id: 'inspector', label: 'Changes and steps', keys: 'Ctrl+\\', chat: true, press: '#split-toggle-btn' },
     { group: 'With this chat', id: 'preview', label: 'Live preview', keys: 'Ctrl+Shift+W', chat: true, press: '#build-watch-toggle-btn' },
-    { group: 'Do something', id: 'voice', label: 'Talk to Modesty', keys: 'Ctrl+Shift+V', chat: true, press: '#desktop-mic-btn' },
+    { group: 'Do something', id: 'voice', label: 'Talk to Modesty', keys: 'Ctrl+Shift+V', chat: true, press: '#desktop-mic-btn', there: () => mods().VoiceSight?.canListen?.() },
     { group: 'Do something', id: 'sight', label: 'Eye and hand', keys: 'Ctrl+Shift+E', chat: true, press: '#desktop-sight-btn' },
     { group: 'Do something', id: 'reader', label: 'Read a document', keys: 'Ctrl+Shift+O', chat: true, run: () => mods().DocumentReader?.open?.() },
     { group: 'This computer', id: 'computers', label: 'Connected computers', run: () => mods().PeersPanel?.open?.() },
@@ -251,7 +252,7 @@
   function deckHtml(id) {
     if (id === 'running') return `<button type="button" class="side-item side-back" role="menuitem" tabindex="-1" data-item="back">‹ Tools</button>${readRunning().rows.map((r) => row(r.id, r.label, r.note, r.on)).join('')}`;
     let group = '';
-    const items = TOOLS.map((t) => {
+    const items = TOOLS.filter((t) => !t.there || t.there()).map((t) => {
       const head = t.group === group ? '' : `<div class="side-group" role="presentation">${esc(t.group)}</div>`;
       group = t.group;
       if (t.id === 'running') return head + runningRow();

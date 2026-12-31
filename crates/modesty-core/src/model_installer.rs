@@ -1,10 +1,10 @@
-//! MOD-871: Public Hugging Face (`lEWFkRAD/Barbatos-Packs`) model pack fetcher,
-//! streaming SHA-256 verifier, fail-closed installer, active-profile writer,
-//! and first-run state persistence.
+//! MOD-871: Public Hugging Face model pack fetcher that carries on after an interrupted
+//! download, SHA-256 verifier, fail-closed installer, active-profile writer, and first-run
+//! state persistence.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,7 +17,10 @@ use url::Url;
 
 use crate::github_update::parse_sha256_from_checksum_text;
 use crate::hardware::HardwareProfileProbe;
-use crate::recommendations::{HardwareTier, RecommendationDataset, RecommendationPack};
+use crate::llama_engine::{engines_dir, ensure_llama_server};
+use crate::recommendations::{
+    EngineKind, HardwareTier, LlamaSettings, RecommendationDataset, RecommendationPack,
+};
 
 pub const DEFAULT_HF_BASE_URL: &str = "https://huggingface.co";
 pub const ENV_HF_BASE_URL: &str = "MODESTY_HF_BASE_URL";
@@ -99,6 +102,12 @@ pub struct InstalledPack {
     pub size_bytes: u64,
     pub already_installed: bool,
     pub active_profile_path: Option<PathBuf>,
+    /// The part that reads pictures, for models that have one.
+    #[serde(default)]
+    pub vision_path: Option<PathBuf>,
+    /// The downloaded model server. Barbatos is looked up when it starts.
+    #[serde(default)]
+    pub engine_program: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -109,6 +118,18 @@ pub struct InstalledPackSummary {
     pub path: PathBuf,
     pub size_bytes: u64,
     pub served_model_id: Option<String>,
+}
+
+/// A model server that Modesty set up and therefore starts again by itself. It holds all it
+/// needs, so a model that leaves the list keeps working on computers that have it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ManagedEngine {
+    pub model_path: PathBuf,
+    #[serde(default)]
+    pub vision_path: Option<PathBuf>,
+    pub served_model_id: String,
+    pub settings: LlamaSettings,
+    pub base_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -122,6 +143,8 @@ pub struct FirstRunState {
     pub active_model: Option<String>,
     #[serde(default)]
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_engine: Option<ManagedEngine>,
 }
 
 fn allow_local_hf() -> bool {
@@ -250,9 +273,25 @@ pub fn build_hf_pack_url(
     hf_repo: &str,
     hf_subpath: &str,
 ) -> std::result::Result<Url, PackInstallError> {
+    build_hf_file_url(base, hf_repo, None, hf_subpath)
+}
+
+/// The address of a file at one commit of a repo, or at its newest one.
+fn build_hf_file_url(
+    base: &Url,
+    hf_repo: &str,
+    revision: Option<&str>,
+    hf_subpath: &str,
+) -> std::result::Result<Url, PackInstallError> {
     let (repo, sub) = validate_hf_repo_and_subpath(hf_repo, hf_subpath)?;
+    let revision = revision.unwrap_or("main");
+    if revision != "main" && !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(PackInstallError::InvalidPack(format!(
+            "invalid hf_revision '{revision}'"
+        )));
+    }
     let base_str = base.as_str().trim_end_matches('/');
-    let full = format!("{base_str}/{repo}/resolve/main/{sub}");
+    let full = format!("{base_str}/{repo}/resolve/{revision}/{sub}");
     Url::parse(&full)
         .map_err(|e| PackInstallError::InvalidHfUrl(format!("failed to build pack URL: {e}")))
 }
@@ -447,8 +486,372 @@ async fn resolve_expected_sha256(
     })
 }
 
-/// Download, SHA-256 verify (fail-closed), and atomically install a Barbatos `.basalt` pack
-/// from public Hugging Face (`lEWFkRAD/Barbatos-Packs` or `MODESTY_HF_BASE_URL` in tests).
+/// A file to download, and what must be true of it.
+pub(crate) struct FetchRequest<'a> {
+    pub url: Url,
+    pub dest: &'a Path,
+    pub sha256: &'a str,
+    pub size_bytes: u64,
+    /// What the person reads while it is downloaded.
+    pub label: &'a str,
+    pub disk_headroom_bytes: u64,
+    /// Checked for the address itself and for every redirect.
+    pub url_allowed: fn(&Url) -> bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct Fetched {
+    pub size_bytes: u64,
+    pub was_there: bool,
+}
+
+/// What is known about the part file: how much there is, and the checksum up to there.
+#[derive(Default)]
+struct PartState {
+    received: u64,
+    hasher: Sha256,
+}
+
+enum FetchStop {
+    /// Worth another try from where it stopped.
+    Interrupted(String),
+    Fatal(PackInstallError),
+}
+
+/// Tries in a row that bring nothing new before the download gives up.
+const FETCH_ATTEMPTS: u32 = 6;
+const FETCH_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 2_000 });
+
+async fn hash_in_background(path: &Path) -> std::result::Result<String, PackInstallError> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || sha256_file_hex(&path))
+        .await
+        .map_err(|e| PackInstallError::Io(e.to_string()))?
+}
+
+/// Reads what an earlier try left behind, so the download can go on from there.
+async fn read_part(path: &Path) -> PartState {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let mut state = PartState::default();
+        let mut file = File::open(&path)?;
+        let mut buf = vec![0u8; 1024 * 1024];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                return Ok::<_, std::io::Error>(state);
+            }
+            state.hasher.update(&buf[..n]);
+            state.received += n as u64;
+        }
+    })
+    .await
+    .ok()
+    .and_then(std::result::Result::ok)
+    .unwrap_or_default()
+}
+
+/// Where a partial answer starts, from `Content-Range: bytes 100-199/200`.
+fn content_range_start(resp: &reqwest::Response) -> Option<u64> {
+    let raw = resp
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)?
+        .to_str()
+        .ok()?;
+    let range = raw.trim().strip_prefix("bytes ")?;
+    range.split('-').next()?.trim().parse().ok()
+}
+
+/// One request that adds to the part file.
+async fn fetch_once(
+    http: &reqwest::Client,
+    req: &FetchRequest<'_>,
+    part_path: &Path,
+    part: &mut PartState,
+    disk_budget_bytes: u64,
+    on_bytes: &mut (dyn FnMut(u64, u64) + Send),
+) -> std::result::Result<(), FetchStop> {
+    let url = &req.url;
+    let mut request = http.get(url.clone());
+    if part.received > 0 {
+        request = request.header(reqwest::header::RANGE, format!("bytes={}-", part.received));
+    }
+    let resp = request
+        .send()
+        .await
+        .map_err(|e| FetchStop::Interrupted(format!("{url}: {e}")))?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && part.received > 0 {
+        *part = PartState::default();
+        return Err(FetchStop::Interrupted(format!(
+            "{url} could not continue the download"
+        )));
+    }
+    if !status.is_success() {
+        let message = format!("{url} returned HTTP {status}");
+        let passing = status.is_server_error()
+            || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+            || status == reqwest::StatusCode::REQUEST_TIMEOUT;
+        return Err(if passing {
+            FetchStop::Interrupted(message)
+        } else {
+            FetchStop::Fatal(PackInstallError::DownloadFailed(message))
+        });
+    }
+    let goes_on = status == reqwest::StatusCode::PARTIAL_CONTENT
+        && content_range_start(&resp) == Some(part.received);
+    if status == reqwest::StatusCode::PARTIAL_CONTENT && !goes_on {
+        return Err(FetchStop::Fatal(PackInstallError::DownloadFailed(format!(
+            "{url} sent another part of the file than the one asked for"
+        ))));
+    }
+    if !goes_on {
+        // The server sends the whole file again.
+        *part = PartState::default();
+    }
+
+    let announced = resp.content_length().map(|n| n + part.received);
+    let max_allowed_bytes =
+        max_allowed_download_bytes(req.size_bytes, announced, disk_budget_bytes)
+            .map_err(FetchStop::Fatal)?;
+    let total_bytes = announced.unwrap_or(req.size_bytes);
+    let io = |e: std::io::Error| {
+        FetchStop::Fatal(PackInstallError::Io(format!(
+            "failed writing {}: {e}",
+            part_path.display()
+        )))
+    };
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(part_path)
+        .map_err(io)?;
+    // Also drops what an earlier try wrote after the last counted byte.
+    file.set_len(part.received).map_err(io)?;
+    file.seek(SeekFrom::End(0)).map_err(io)?;
+
+    let mut stream = resp.bytes_stream();
+    let mut last_reported = part.received;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk
+            .map_err(|e| FetchStop::Interrupted(format!("stream interrupted for {url}: {e}")))?;
+        let next = part.received.saturating_add(chunk.len() as u64);
+        if next > max_allowed_bytes {
+            return Err(FetchStop::Fatal(PackInstallError::DownloadFailed(format!(
+                "download for {url} exceeded allowed size cap ({next} > {max_allowed_bytes} bytes)"
+            ))));
+        }
+        file.write_all(&chunk).map_err(io)?;
+        part.hasher.update(&chunk);
+        part.received = next;
+        if next - last_reported >= 512 * 1024 || next >= total_bytes {
+            last_reported = next;
+            on_bytes(next, total_bytes);
+        }
+    }
+    if announced.is_some_and(|total| part.received < total) {
+        return Err(FetchStop::Interrupted(format!("{url} ended early")));
+    }
+    file.sync_all().map_err(io)
+}
+
+/// Downloads a file, checks its SHA-256, and only then gives it its name. An interrupted
+/// download keeps its part file and goes on from there, now or the next time.
+pub(crate) async fn fetch_verified<F>(
+    req: FetchRequest<'_>,
+    mut on_progress: F,
+) -> std::result::Result<Fetched, PackInstallError>
+where
+    F: FnMut(InstallProgress) + Send,
+{
+    let label = req.label;
+    let url_allowed = req.url_allowed;
+    if !url_allowed(&req.url) {
+        return Err(PackInstallError::InvalidHfUrl(format!(
+            "refusing to download from '{}'",
+            req.url
+        )));
+    }
+    let mut report = |stage, received_bytes, total_bytes, message: String| {
+        on_progress(InstallProgress {
+            stage,
+            received_bytes,
+            total_bytes,
+            message,
+        });
+    };
+    let dir = req.dest.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir)
+        .map_err(|e| PackInstallError::Io(format!("failed to create {}: {e}", dir.display())))?;
+
+    if req.dest.is_file() {
+        let size_bytes = fs::metadata(req.dest).map_or(req.size_bytes, |m| m.len());
+        report(
+            InstallStage::Verifying,
+            0,
+            size_bytes,
+            format!("Checking {label}, which is already here..."),
+        );
+        if hash_in_background(req.dest)
+            .await
+            .is_ok_and(|actual| actual.eq_ignore_ascii_case(req.sha256))
+        {
+            return Ok(Fetched {
+                size_bytes,
+                was_there: true,
+            });
+        }
+    }
+
+    let mut part_name = req.dest.file_name().unwrap_or_default().to_os_string();
+    part_name.push(".part");
+    let part_path = req.dest.with_file_name(part_name);
+    let mut part = PartState::default();
+    if let Ok(meta) = fs::metadata(&part_path) {
+        if meta.len() > 0 && meta.len() <= req.size_bytes {
+            report(
+                InstallStage::Verifying,
+                0,
+                req.size_bytes,
+                format!("Reading what is already downloaded of {label}..."),
+            );
+            part = read_part(&part_path).await;
+        }
+    }
+
+    report(
+        InstallStage::CheckingDisk,
+        part.received,
+        req.size_bytes,
+        format!("Checking free disk space for {label}..."),
+    );
+    let still_to_come = req.size_bytes.saturating_sub(part.received);
+    let available = ensure_sufficient_disk_space(
+        probe_free_disk_bytes(dir),
+        still_to_come.saturating_add(req.disk_headroom_bytes),
+        dir,
+    )?;
+    let disk_budget = available
+        .saturating_sub(req.disk_headroom_bytes)
+        .saturating_add(part.received);
+
+    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error(std::io::Error::other("too many HTTP redirects"));
+        }
+        if url_allowed(attempt.url()) {
+            attempt.follow()
+        } else {
+            attempt.error(std::io::Error::other(
+                "redirect to a host that is not allowed",
+            ))
+        }
+    });
+    // No limit on the whole download: a large model takes hours on a slow line. A stalled one
+    // still ends, because no data may come for a minute.
+    let http = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(60))
+        .redirect(redirect_policy)
+        .user_agent("modesty-model-installer/1")
+        .build()
+        .map_err(|e| PackInstallError::DownloadFailed(e.to_string()))?;
+
+    let mut attempt = 0;
+    let mut best = part.received;
+    // A part file can be complete already, if only the check at the end did not happen.
+    while part.received < req.size_bytes || part.received == 0 {
+        report(
+            InstallStage::Downloading,
+            part.received,
+            req.size_bytes,
+            format!("Downloading {label}..."),
+        );
+        let stop = fetch_once(
+            &http,
+            &req,
+            &part_path,
+            &mut part,
+            disk_budget,
+            &mut |received, total| {
+                report(
+                    InstallStage::Downloading,
+                    received,
+                    total,
+                    format!("Downloading {label}..."),
+                );
+            },
+        )
+        .await;
+        match stop {
+            Ok(()) => break,
+            Err(FetchStop::Fatal(e)) => {
+                let _ = fs::remove_file(&part_path);
+                return Err(e);
+            }
+            Err(FetchStop::Interrupted(message)) => {
+                if part.received > best {
+                    best = part.received;
+                    attempt = 0;
+                }
+                attempt += 1;
+                if attempt >= FETCH_ATTEMPTS {
+                    return Err(PackInstallError::DownloadFailed(format!(
+                        "{message}. What is downloaded so far is kept, so trying again goes on \
+                         from there."
+                    )));
+                }
+                report(
+                    InstallStage::Downloading,
+                    part.received,
+                    req.size_bytes,
+                    format!("The connection was lost. Going on with {label}..."),
+                );
+                tokio::time::sleep(FETCH_PAUSE * attempt).await;
+            }
+        }
+    }
+
+    report(
+        InstallStage::Verifying,
+        part.received,
+        part.received,
+        format!("Checking {label}..."),
+    );
+    let actual = hex_lower(&part.hasher.finalize());
+    if !actual.eq_ignore_ascii_case(req.sha256) {
+        let _ = fs::remove_file(&part_path);
+        return Err(PackInstallError::HashMismatch {
+            expected: req.sha256.to_string(),
+            actual,
+        });
+    }
+    make_writable_if_exists(req.dest);
+    fs::rename(&part_path, req.dest).map_err(|e| {
+        let _ = fs::remove_file(&part_path);
+        PackInstallError::Io(format!(
+            "failed to move {} -> {}: {e}",
+            part_path.display(),
+            req.dest.display()
+        ))
+    })?;
+    #[cfg(unix)]
+    if let Ok(dir_f) = File::open(dir) {
+        let _ = dir_f.sync_all();
+    }
+    Ok(Fetched {
+        size_bytes: part.received,
+        was_there: false,
+    })
+}
+
+fn is_allowed_hf_url(url: &Url) -> bool {
+    validate_hf_url_policy(url, allow_local_hf()).is_ok()
+}
+
+/// Downloads all files of a pack from public Hugging Face, checks them (fail-closed), and puts
+/// them in `packs_dir`. `hf_repo` is the repo of the dataset; a pack may name its own.
 pub async fn download_and_install_pack<F>(
     hf_repo: &str,
     pack: &RecommendationPack,
@@ -461,228 +864,128 @@ where
 {
     let filename = validate_pack_filename(&pack.filename)?;
     let hf_base = resolve_hf_base_url()?;
-    let download_url = build_hf_pack_url(&hf_base, hf_repo, &pack.hf_subpath)?;
-
-    fs::create_dir_all(packs_dir).map_err(|e| {
-        PackInstallError::Io(format!(
-            "failed to create packs directory {}: {e}",
-            packs_dir.display()
-        ))
-    })?;
-
-    on_progress(InstallProgress {
-        stage: InstallStage::CheckingDisk,
-        received_bytes: 0,
-        total_bytes: pack.size_bytes,
-        message: format!("Checking free disk space for {}...", pack.display_name),
-    });
-
-    let required_disk = pack.size_bytes.saturating_add(disk_headroom_bytes);
-    let available_disk_bytes =
-        ensure_sufficient_disk_space(probe_free_disk_bytes(packs_dir), required_disk, packs_dir)?;
-
-    let local_hf_allowed = allow_local_hf();
-    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
-        if attempt.previous().len() >= 5 {
-            return attempt.error(std::io::Error::other("too many HTTP redirects"));
-        }
-        match validate_hf_url_policy(attempt.url(), local_hf_allowed) {
-            Ok(()) => attempt.follow(),
-            Err(e) => attempt.error(std::io::Error::other(e.to_string())),
-        }
-    });
-
-    let http = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(60))
-        .timeout(Duration::from_secs(3600))
-        .redirect(redirect_policy)
-        .user_agent("modesty-model-installer/1")
-        .build()
-        .map_err(|e| PackInstallError::DownloadFailed(e.to_string()))?;
+    let repo = pack.hf_repo.as_deref().unwrap_or(hf_repo);
+    let revision = pack.hf_revision.as_deref();
+    let name = pack.display_name.as_str();
+    let total = pack.download_bytes();
+    let vision_bytes = total - pack.size_bytes;
 
     on_progress(InstallProgress {
         stage: InstallStage::ResolvingDigest,
         received_bytes: 0,
-        total_bytes: pack.size_bytes,
-        message: format!("Resolving SHA-256 digest for {}...", pack.display_name),
+        total_bytes: total,
+        message: format!("Looking up the checksum of {name}..."),
     });
-
-    let expected_sha256 = resolve_expected_sha256(&http, &hf_base, hf_repo, pack).await?;
-
-    let dest_path = packs_dir.join(&filename);
-    if dest_path.is_file() {
-        if let Ok(actual) = sha256_file_hex(&dest_path) {
-            if actual.eq_ignore_ascii_case(&expected_sha256) {
-                set_readonly_pack_permissions(&dest_path)?;
-                let size_bytes = fs::metadata(&dest_path)
-                    .map(|m| m.len())
-                    .unwrap_or(pack.size_bytes);
-                on_progress(InstallProgress {
-                    stage: InstallStage::Ready,
-                    received_bytes: size_bytes,
-                    total_bytes: size_bytes,
-                    message: format!("{} is already installed and verified.", pack.display_name),
-                });
-                return Ok(InstalledPack {
-                    pack_id: pack.pack_id.clone(),
-                    filename,
-                    path: dest_path,
-                    sha256: expected_sha256,
-                    size_bytes,
-                    already_installed: true,
-                    active_profile_path: None,
-                });
+    let lookup = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() < 5 && is_allowed_hf_url(attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.error(std::io::Error::other("redirect is not allowed"))
             }
-        }
-    }
+        }))
+        .user_agent("modesty-model-installer/1")
+        .build()
+        .map_err(|e| PackInstallError::DownloadFailed(e.to_string()))?;
+    let sha256 = resolve_expected_sha256(&lookup, &hf_base, repo, pack).await?;
 
-    let part_path = packs_dir.join(format!("{filename}.part"));
-    if part_path.exists() {
-        let _ = fs::remove_file(&part_path);
-    }
+    let path = packs_dir.join(&filename);
+    let model = fetch_verified(
+        FetchRequest {
+            url: build_hf_file_url(&hf_base, repo, revision, &pack.hf_subpath)?,
+            dest: &path,
+            sha256: &sha256,
+            size_bytes: pack.size_bytes,
+            label: name,
+            disk_headroom_bytes: disk_headroom_bytes.saturating_add(vision_bytes),
+            url_allowed: is_allowed_hf_url,
+        },
+        |mut progress| {
+            progress.total_bytes += vision_bytes;
+            on_progress(progress);
+        },
+    )
+    .await?;
+    set_readonly_pack_permissions(&path)?;
 
-    on_progress(InstallProgress {
-        stage: InstallStage::Downloading,
-        received_bytes: 0,
-        total_bytes: pack.size_bytes,
-        message: format!("Downloading {} from Hugging Face...", pack.display_name),
-    });
-
-    // Unauthenticated public HTTP GET (no HF token required or sent).
-    let resp = http
-        .get(download_url.clone())
-        .send()
-        .await
-        .map_err(|e| PackInstallError::DownloadFailed(format!("{download_url}: {e}")))?;
-
-    if !resp.status().is_success() {
-        return Err(PackInstallError::DownloadFailed(format!(
-            "{download_url} returned HTTP {}",
-            resp.status()
-        )));
-    }
-
-    let content_length = resp.content_length();
-    let max_allowed_bytes = max_allowed_download_bytes(
-        pack.size_bytes,
-        content_length,
-        available_disk_bytes.saturating_sub(disk_headroom_bytes),
-    )?;
-
-    let total_bytes = content_length.unwrap_or(pack.size_bytes);
-    let mut part_file = File::create(&part_path).map_err(|e| {
-        PackInstallError::Io(format!("failed to create {}: {e}", part_path.display()))
-    })?;
-
-    let mut hasher = Sha256::new();
-    let mut received_bytes: u64 = 0;
-    let mut stream = resp.bytes_stream();
-    let mut last_reported_bytes: u64 = 0;
-
-    while let Some(chunk_res) = stream.next().await {
-        let chunk = match chunk_res {
-            Ok(c) => c,
-            Err(e) => {
-                drop(part_file);
-                let _ = fs::remove_file(&part_path);
-                return Err(PackInstallError::DownloadFailed(format!(
-                    "stream interrupted for {download_url}: {e}"
-                )));
-            }
-        };
-        let next_received = received_bytes.saturating_add(chunk.len() as u64);
-        if next_received > max_allowed_bytes {
-            drop(part_file);
-            let _ = fs::remove_file(&part_path);
-            return Err(PackInstallError::DownloadFailed(format!(
-                "download for {download_url} exceeded allowed size cap ({next_received} > {max_allowed_bytes} bytes)"
-            )));
-        }
-        if let Err(e) = part_file.write_all(&chunk) {
-            drop(part_file);
-            let _ = fs::remove_file(&part_path);
-            return Err(PackInstallError::Io(format!(
-                "failed writing {}: {e}",
-                part_path.display()
-            )));
-        }
-        hasher.update(&chunk);
-        received_bytes = next_received;
-        if received_bytes.saturating_sub(last_reported_bytes) >= 512 * 1024
-            || (total_bytes > 0 && received_bytes >= total_bytes)
-        {
-            last_reported_bytes = received_bytes;
-            on_progress(InstallProgress {
-                stage: InstallStage::Downloading,
-                received_bytes,
-                total_bytes,
-                message: format!("Downloading {}...", pack.display_name),
-            });
-        }
-    }
-
-    on_progress(InstallProgress {
-        stage: InstallStage::Verifying,
-        received_bytes,
-        total_bytes,
-        message: format!("Verifying SHA-256 digest for {}...", pack.display_name),
-    });
-
-    let actual_sha256 = hex_lower(&hasher.finalize());
-    if !actual_sha256.eq_ignore_ascii_case(&expected_sha256) {
-        drop(part_file);
-        let _ = fs::remove_file(&part_path);
-        return Err(PackInstallError::HashMismatch {
-            expected: expected_sha256,
-            actual: actual_sha256,
-        });
-    }
-
-    on_progress(InstallProgress {
-        stage: InstallStage::Installing,
-        received_bytes,
-        total_bytes,
-        message: format!("Finalizing {} in {}...", filename, packs_dir.display()),
-    });
-
-    part_file.sync_all().map_err(|e| {
-        PackInstallError::Io(format!("fsync failed on {}: {e}", part_path.display()))
-    })?;
-    drop(part_file);
-
-    make_writable_if_exists(&dest_path);
-    fs::rename(&part_path, &dest_path).map_err(|e| {
-        let _ = fs::remove_file(&part_path);
-        PackInstallError::Io(format!(
-            "failed to move {} -> {}: {e}",
-            part_path.display(),
-            dest_path.display()
-        ))
-    })?;
-    set_readonly_pack_permissions(&dest_path)?;
-
-    #[cfg(unix)]
-    if let Ok(dir_f) = File::open(packs_dir) {
-        let _ = dir_f.sync_all();
+    let mut vision_path = None;
+    if let Some(ref file) = pack.vision {
+        let dest = packs_dir.join(validate_pack_filename(&file.filename)?);
+        fetch_verified(
+            FetchRequest {
+                url: build_hf_file_url(&hf_base, repo, revision, &file.hf_subpath)?,
+                dest: &dest,
+                sha256: &file.sha256,
+                size_bytes: file.size_bytes,
+                label: &format!("the picture part of {name}"),
+                disk_headroom_bytes,
+                url_allowed: is_allowed_hf_url,
+            },
+            |mut progress| {
+                progress.received_bytes += model.size_bytes;
+                progress.total_bytes = total;
+                on_progress(progress);
+            },
+        )
+        .await?;
+        set_readonly_pack_permissions(&dest)?;
+        vision_path = Some(dest);
     }
 
     on_progress(InstallProgress {
         stage: InstallStage::Ready,
-        received_bytes,
-        total_bytes: received_bytes.max(total_bytes),
-        message: format!("Installed and verified {}.", pack.display_name),
+        received_bytes: total,
+        total_bytes: total,
+        message: if model.was_there {
+            format!("{name} is already installed and verified.")
+        } else {
+            format!("Installed and verified {name}.")
+        },
     });
-
     Ok(InstalledPack {
         pack_id: pack.pack_id.clone(),
         filename,
-        path: dest_path,
-        sha256: expected_sha256,
-        size_bytes: received_bytes,
-        already_installed: false,
+        path,
+        sha256,
+        size_bytes: model.size_bytes,
+        already_installed: model.was_there,
         active_profile_path: None,
+        vision_path,
+        engine_program: None,
     })
+}
+
+/// Installs a pack and, for llama.cpp packs, the model server that runs it. The server comes
+/// first: it is much smaller, and a driver that is too old shows up before the long download.
+pub async fn install_pack_and_engine<F>(
+    hf_repo: &str,
+    pack: &RecommendationPack,
+    probe: &HardwareProfileProbe,
+    data_dir: &Path,
+    packs_dir: &Path,
+    mut on_progress: F,
+) -> Result<InstalledPack>
+where
+    F: FnMut(InstallProgress) + Send,
+{
+    let engine_program = match pack.engine {
+        EngineKind::Barbatos => None,
+        EngineKind::LlamaCpp => {
+            Some(ensure_llama_server(probe, &engines_dir(data_dir), &mut on_progress).await?)
+        }
+    };
+    let mut installed = download_and_install_pack(
+        hf_repo,
+        pack,
+        packs_dir,
+        MIN_DISK_HEADROOM_BYTES,
+        on_progress,
+    )
+    .await?;
+    installed.engine_program = engine_program;
+    Ok(installed)
 }
 
 pub fn default_barbatos_config_dir() -> PathBuf {
@@ -937,7 +1240,7 @@ pub fn save_first_run_state(data_dir: &Path, state: &FirstRunState) -> Result<Pa
     Ok(path)
 }
 
-/// Scan `packs_dir` for installed `.basalt` packs and enrich with dataset metadata.
+/// Scan `packs_dir` for installed models and enrich them with dataset metadata.
 pub fn list_installed_packs(
     packs_dir: &Path,
     dataset: &RecommendationDataset,
@@ -951,13 +1254,6 @@ pub fn list_installed_packs(
         if !path.is_file() {
             continue;
         }
-        let is_basalt = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("basalt"));
-        if !is_basalt {
-            continue;
-        }
         let filename = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -968,6 +1264,14 @@ pub fn list_installed_packs(
             .packs
             .iter()
             .find(|p| p.filename.eq_ignore_ascii_case(&filename));
+        // Only the list tells a model from the picture part next to it, both are `.gguf`.
+        let is_basalt = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("basalt"));
+        if !is_basalt && matched.is_none() {
+            continue;
+        }
         out.push(InstalledPackSummary {
             pack_id: matched.map(|p| p.pack_id.clone()),
             display_name: matched.map(|p| p.display_name.clone()),
@@ -995,17 +1299,18 @@ pub fn is_first_run_needed(
     list_installed_packs(packs_dir, dataset).is_empty()
 }
 
-/// Remove an installed pack `.basalt` file and update `first_run_state.json` if it was active.
+/// Remove the files of an installed pack and update `first_run_state.json` if it was active.
 pub fn uninstall_pack(
     packs_dir: &Path,
     data_dir: &Path,
     pack_id_or_filename: &str,
     dataset: &RecommendationDataset,
 ) -> Result<bool> {
-    let target_name = dataset
+    let pack = dataset
         .packs
         .iter()
-        .find(|p| p.pack_id == pack_id_or_filename || p.filename == pack_id_or_filename)
+        .find(|p| p.pack_id == pack_id_or_filename || p.filename == pack_id_or_filename);
+    let target_name = pack
         .map(|p| p.filename.clone())
         .unwrap_or_else(|| pack_id_or_filename.to_string());
     let validated = validate_pack_filename(&target_name).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -1015,6 +1320,20 @@ pub fn uninstall_pack(
     }
     make_writable_if_exists(&path);
     fs::remove_file(&path).with_context(|| format!("failed to remove pack {}", path.display()))?;
+    if let Some(vision) = pack.and_then(|p| p.vision.as_ref()) {
+        // Two sizes of one model share their picture part.
+        let still_used = dataset.packs.iter().any(|p| {
+            p.vision
+                .as_ref()
+                .is_some_and(|v| v.filename == vision.filename)
+                && packs_dir.join(&p.filename).is_file()
+        });
+        if !still_used {
+            let vision_path = packs_dir.join(&vision.filename);
+            make_writable_if_exists(&vision_path);
+            let _ = fs::remove_file(&vision_path);
+        }
+    }
 
     if let Some(mut state) = load_first_run_state(data_dir) {
         let matches_state = state.installed_pack_id.as_deref() == Some(pack_id_or_filename)
@@ -1025,6 +1344,7 @@ pub fn uninstall_pack(
         if matches_state {
             state.installed_pack_id = None;
             state.installed_pack_path = None;
+            state.managed_engine = None;
             state.completed = false;
             state.updated_at = Utc::now().to_rfc3339();
             let _ = save_first_run_state(data_dir, &state);
@@ -1104,7 +1424,8 @@ fn max_allowed_download_bytes(
 mod tests {
     use super::*;
     use crate::hardware::{tests::env_lock, CpuProbe, DiskProbe, GpuProbe, RamProbe};
-    use crate::recommendations::load_bundled_dataset;
+    use crate::recommendations::{load_bundled_dataset, tests::barbatos_dataset, PackFile};
+    use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -1113,6 +1434,11 @@ mod tests {
             pack_id: "test-pack-v1".to_string(),
             display_name: "Test Pack".to_string(),
             family: "qwen4".to_string(),
+            engine: EngineKind::Barbatos,
+            hf_repo: None,
+            hf_revision: None,
+            vision: None,
+            llama: None,
             barbatos_arch: "qwen4_moe".to_string(),
             served_model_id: "qwen4-35b-a3b".to_string(),
             hf_subpath: filename.to_string(),
@@ -1325,7 +1651,7 @@ mod tests {
         let packs_dir = tmp.path().join("packs");
         fs::create_dir_all(&packs_dir).unwrap();
 
-        let ds = load_bundled_dataset().unwrap();
+        let ds = barbatos_dataset();
         assert!(is_first_run_needed(&data_dir, &packs_dir, &ds));
 
         let probe = HardwareProfileProbe {
@@ -1388,6 +1714,7 @@ mod tests {
             installed_pack_path: Some(pack_file.to_string_lossy().to_string()),
             active_model: Some(pack.served_model_id.clone()),
             updated_at: Utc::now().to_rfc3339(),
+            managed_engine: None,
         };
         save_first_run_state(&data_dir, &st).unwrap();
         assert!(!is_first_run_needed(&data_dir, &packs_dir, &ds));
@@ -1572,5 +1899,244 @@ mod tests {
             true
         )
         .is_err());
+    }
+
+    /// How a test server answers one request.
+    #[derive(Clone, Copy)]
+    enum Answer {
+        /// Honors a range, like Hugging Face and GitHub do.
+        Proper,
+        /// Announces everything, then hangs up after so many bytes.
+        CutAfter(usize),
+        /// Sends the whole file, whatever was asked for.
+        IgnoresRange,
+        /// Claims to continue, but from another place.
+        WrongPlace,
+        Broken,
+    }
+
+    /// Answers the requests in turn, the last answer from then on. Also gives back the ranges
+    /// it was asked for.
+    async fn spawn_flaky_server(
+        body: Vec<u8>,
+        answers: Vec<Answer>,
+    ) -> (Url, Arc<Mutex<Vec<Option<usize>>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/f", listener.local_addr().unwrap())).unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        tokio::spawn(async move {
+            let mut turn = 0;
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let from = request
+                    .lines()
+                    .find_map(|l| l.strip_prefix("range: bytes="))
+                    .and_then(|r| r.trim_end_matches('-').trim().parse::<usize>().ok());
+                log.lock().unwrap().push(from);
+                let answer = answers[turn.min(answers.len() - 1)];
+                turn += 1;
+                let start = from.unwrap_or(0);
+                let (status, range, part) = match answer {
+                    Answer::Broken => ("503 Busy", None, &[][..]),
+                    Answer::IgnoresRange => ("200 OK", None, &body[..]),
+                    Answer::WrongPlace => ("206 Partial", Some(start + 7), &body[start..]),
+                    _ if from.is_some() => ("206 Partial", Some(start), &body[start..]),
+                    _ => ("200 OK", None, &body[..]),
+                };
+                let mut head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    part.len()
+                );
+                if let Some(at) = range {
+                    let last = body.len() - 1;
+                    head += &format!("Content-Range: bytes {at}-{last}/{}\r\n", body.len());
+                }
+                head += "\r\n";
+                let sent = match answer {
+                    Answer::CutAfter(n) => &part[..n.min(part.len())],
+                    _ => part,
+                };
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(sent).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        (url, asked)
+    }
+
+    fn sample_body(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i * 31 % 251) as u8).collect()
+    }
+
+    async fn fetch(
+        url: Url,
+        dest: &Path,
+        body: &[u8],
+    ) -> std::result::Result<Fetched, PackInstallError> {
+        fetch_verified(
+            FetchRequest {
+                url,
+                dest,
+                sha256: &crate::updates::sha256_bytes(body),
+                size_bytes: body.len() as u64,
+                label: "the test file",
+                disk_headroom_bytes: 0,
+                url_allowed: |_| true,
+            },
+            |_| {},
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_download_goes_on_where_it_stopped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("model.gguf");
+        let body = sample_body(3_000_000);
+        let (url, asked) = spawn_flaky_server(
+            body.clone(),
+            vec![
+                Answer::CutAfter(1_000_000),
+                Answer::Broken,
+                Answer::CutAfter(500_000),
+                Answer::Proper,
+            ],
+        )
+        .await;
+        fetch(url, &dest, &body).await.unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), body);
+        assert!(!tmp.path().join("model.gguf.part").exists());
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [None, Some(1_000_000), Some(1_000_000), Some(1_500_000)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_download_goes_on_after_modesty_was_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("model.gguf");
+        let part = tmp.path().join("model.gguf.part");
+        let body = sample_body(400_000);
+
+        fs::write(&part, &body[..150_000]).unwrap();
+        let (url, asked) = spawn_flaky_server(body.clone(), vec![Answer::Proper]).await;
+        fetch(url, &dest, &body).await.unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), body);
+        assert_eq!(*asked.lock().unwrap(), [Some(150_000)]);
+
+        // Everything was there, only the check at the end was missing.
+        fs::remove_file(&dest).unwrap();
+        fs::write(&part, &body).unwrap();
+        let (url, asked) = spawn_flaky_server(body.clone(), vec![Answer::Broken]).await;
+        fetch(url, &dest, &body).await.unwrap();
+        assert!(asked.lock().unwrap().is_empty());
+
+        // A server that always sends the whole file.
+        fs::remove_file(&dest).unwrap();
+        fs::write(&part, &body[..150_000]).unwrap();
+        let (url, _) = spawn_flaky_server(body.clone(), vec![Answer::IgnoresRange]).await;
+        fetch(url, &dest, &body).await.unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), body);
+    }
+
+    #[tokio::test]
+    async fn a_download_never_ends_up_with_wrong_content() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("model.gguf");
+        let part = tmp.path().join("model.gguf.part");
+        let body = sample_body(400_000);
+
+        fs::write(&part, &body[..150_000]).unwrap();
+        let (url, _) = spawn_flaky_server(body.clone(), vec![Answer::WrongPlace]).await;
+        let err = fetch(url, &dest, &body).await.unwrap_err();
+        assert!(matches!(err, PackInstallError::DownloadFailed(_)), "{err}");
+        assert!(!dest.exists() && !part.exists());
+
+        // A damaged part file spoils this try and is gone for the next one.
+        fs::write(&part, vec![0u8; 150_000]).unwrap();
+        let (url, _) = spawn_flaky_server(body.clone(), vec![Answer::Proper]).await;
+        let err = fetch(url.clone(), &dest, &body).await.unwrap_err();
+        assert!(
+            matches!(err, PackInstallError::HashMismatch { .. }),
+            "{err}"
+        );
+        assert!(!dest.exists() && !part.exists());
+        fetch(url, &dest, &body).await.unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), body);
+    }
+
+    #[tokio::test]
+    async fn a_download_that_gets_nowhere_stops_and_keeps_what_it_has() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("model.gguf");
+        let body = sample_body(400_000);
+        let (url, asked) = spawn_flaky_server(
+            body.clone(),
+            vec![Answer::CutAfter(100_000), Answer::Broken],
+        )
+        .await;
+        let err = fetch(url, &dest, &body).await.unwrap_err().to_string();
+        assert!(err.contains("trying again goes on from there"), "{err}");
+        assert_eq!(asked.lock().unwrap().len(), FETCH_ATTEMPTS as usize);
+        let part = fs::read(tmp.path().join("model.gguf.part")).unwrap();
+        assert_eq!(part, &body[..100_000]);
+    }
+
+    #[tokio::test]
+    async fn the_picture_part_comes_and_goes_with_its_models() {
+        let _guard = env_lock().lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let (packs_dir, data_dir) = (tmp.path().join("packs"), tmp.path().join("data"));
+        let mut ds = load_bundled_dataset().unwrap();
+        // The two sizes of Qwen share their picture part.
+        ds.packs.truncate(2);
+        let vision_body = b"GGUF picture part".to_vec();
+        let mut routes = Vec::new();
+        for pack in &mut ds.packs {
+            let body = format!("GGUF {}", pack.pack_id).into_bytes();
+            pack.sha256 = crate::updates::sha256_bytes(&body);
+            pack.size_bytes = body.len() as u64;
+            let vision: &mut PackFile = pack.vision.as_mut().unwrap();
+            vision.sha256 = crate::updates::sha256_bytes(&vision_body);
+            vision.size_bytes = vision_body.len() as u64;
+            let root = format!(
+                "/{}/resolve/{}",
+                pack.hf_repo.as_ref().unwrap(),
+                pack.hf_revision.as_ref().unwrap()
+            );
+            routes.push((format!("{root}/{}", pack.hf_subpath), body));
+            routes.push((format!("{root}/{}", vision.hf_subpath), vision_body.clone()));
+        }
+        let (base_url, server) = spawn_mock_hf_server(routes).await;
+        std::env::set_var(ENV_HF_BASE_URL, &base_url);
+        std::env::set_var(ENV_ALLOW_LOCAL_HF, "1");
+
+        let mut vision_path = PathBuf::new();
+        for pack in &ds.packs {
+            let mut last = 0;
+            let installed = download_and_install_pack("other/repo", pack, &packs_dir, 0, |p| {
+                assert_eq!(p.total_bytes, pack.download_bytes());
+                last = p.received_bytes;
+            })
+            .await
+            .unwrap();
+            assert_eq!(last, pack.download_bytes());
+            vision_path = installed.vision_path.unwrap();
+            assert_eq!(fs::read(&vision_path).unwrap(), vision_body);
+        }
+        std::env::remove_var(ENV_HF_BASE_URL);
+        std::env::remove_var(ENV_ALLOW_LOCAL_HF);
+        server.abort();
+
+        // The picture part is not a model of its own.
+        assert_eq!(list_installed_packs(&packs_dir, &ds).len(), 2);
+        assert!(uninstall_pack(&packs_dir, &data_dir, &ds.packs[0].pack_id, &ds).unwrap());
+        assert!(vision_path.exists());
+        assert!(uninstall_pack(&packs_dir, &data_dir, &ds.packs[1].pack_id, &ds).unwrap());
+        assert!(!vision_path.exists());
     }
 }

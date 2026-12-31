@@ -4,6 +4,7 @@ pub mod glance;
 pub mod milestone;
 pub(crate) mod other_work;
 pub(crate) mod prompts;
+pub use prompts::{ImportedMemories, MEMORY_ALWAYS_READ, MEMORY_FILE_LIMIT};
 pub mod public_qa;
 pub(crate) mod tool_dispatch;
 pub(crate) mod tools_spec;
@@ -929,6 +930,10 @@ pub struct ModestyRuntime {
     pub live_system_prompt: RwLock<String>,
     pub live_model: RwLock<String>,
     pub live_thinking_level: RwLock<ThinkingLevel>,
+    /// Starts as `config.api_key`. Setup changes it when it starts a model on this computer.
+    live_api_key: std::sync::RwLock<Option<String>>,
+    /// True while the model on this computer is being loaded. Turns wait for it.
+    pub local_model_starting: tokio::sync::watch::Sender<bool>,
     pub live_harness_mode: RwLock<HarnessMode>,
     pub live_scope: RwLock<Option<String>>,
     pub sentinel_tx: broadcast::Sender<SentinelCase>,
@@ -998,6 +1003,7 @@ impl ModestyRuntime {
         }
         // Module 1: Populate search API keys from vault + env MODESTY_SEARXNG_URL
         effects.set_search_keys(extract_search_keys_from_vault(&vault));
+        effects.set_web_enabled(config.web_enabled);
         // Module 5: Register workspace directory for repo-level hooks
         effects.set_hooks_repo_dir(Some(PathBuf::from(&config.cwd)));
 
@@ -1072,6 +1078,8 @@ impl ModestyRuntime {
             live_system_prompt: RwLock::new(initial_prompt),
             live_model: RwLock::new(initial_model),
             live_thinking_level: RwLock::new(initial_thinking),
+            live_api_key: std::sync::RwLock::new(config.api_key.clone()),
+            local_model_starting: tokio::sync::watch::Sender::new(false),
             live_harness_mode: RwLock::new(initial_harness_mode),
             live_scope: RwLock::new(None),
             sentinel_tx,
@@ -2235,6 +2243,18 @@ impl ModestyRuntime {
         }
     }
 
+    /// Sends this key to the model on this computer from now on, also after the vault was read
+    /// again, and keeps it out of everything that is shown.
+    pub(crate) fn use_local_model_key(&self, key: &str) {
+        *self.live_api_key.write().unwrap_or_else(|e| e.into_inner()) =
+            Some(crate::engine_supervisor::LOCAL_MODEL_KEY_HANDLE.to_string());
+        self.redactor
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .add_literal(key);
+        self.basalt.set_local_api_key(Some(key.to_string()));
+    }
+
     pub async fn active_thinking_level(&self) -> ThinkingLevel {
         *self.live_thinking_level.read().await
     }
@@ -2566,7 +2586,12 @@ impl ModestyRuntime {
             let mut fresh_redactor = fresh.redactor();
             let search_keys = extract_search_keys_from_vault(&fresh);
             let router_keys = extract_router_keys_from_vault(&fresh);
-            let resolved_local_api_key = self.config.api_key.as_deref().and_then(|raw| {
+            let api_key = self
+                .live_api_key
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let resolved_local_api_key = api_key.as_deref().and_then(|raw| {
                 if raw.trim().starts_with("secret://") {
                     resolve_secret_handle(&fresh, raw)
                 } else {

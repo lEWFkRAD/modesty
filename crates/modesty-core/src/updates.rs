@@ -15,12 +15,12 @@ use sha2::{Digest, Sha256};
 
 pub use modesty_peer::updates::{
     canonical_manifest_signing_bytes, derive_key_id, generate_and_write_signing_key_file,
-    generate_update_signing_key, is_newer_version, normalize_channel, platform_candidates,
-    sign_manifest_from_key_file, sign_manifest_with_pem, verify_manifest_signature,
-    verify_manifest_signature_with_keys, verify_manifest_signature_with_verifying_keys,
-    GeneratedUpdateSigningKey, ManifestVerifyMode, PinnedUpdateKey, ReleaseArtifact,
-    UpdateVerifyingKey, UpdatesManifest, DEFAULT_UPDATE_CHANNEL, MANIFEST_SIGNING_ALG,
-    MANIFEST_SIGNING_DOMAIN, PINNED_RELEASE_KEYS, UPDATES_SCHEMA_VERSION,
+    generate_update_signing_key, is_newer_version, normalize_channel, parse_semver_loose,
+    platform_candidates, sign_manifest_from_key_file, sign_manifest_with_pem,
+    verify_manifest_signature, verify_manifest_signature_with_keys,
+    verify_manifest_signature_with_verifying_keys, GeneratedUpdateSigningKey, ManifestVerifyMode,
+    PinnedUpdateKey, ReleaseArtifact, UpdateVerifyingKey, UpdatesManifest, DEFAULT_UPDATE_CHANNEL,
+    MANIFEST_SIGNING_ALG, MANIFEST_SIGNING_DOMAIN, PINNED_RELEASE_KEYS, UPDATES_SCHEMA_VERSION,
 };
 
 /// Parameters supplied by a client checking for updates.

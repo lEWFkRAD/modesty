@@ -1,7 +1,7 @@
 /* Modesty Desktop - First-Run Setup Wizard (Zero-Build, Accessible)
  * - Inspects hardware via GET /api/setup/recommendations
  * - Displays compatible model packs from dataset (never hardcoded) with plain-language tradeoffs
- * - Downloads from public Hugging Face, verifies SHA-256, launches Barbatos via POST /api/setup/install
+ * - Downloads from public Hugging Face, verifies SHA-256, starts the model via POST /api/setup/install
  * - Streams progress via GET /api/setup/progress/{job_id} (SSE with JSON polling fallback)
  * - Embeds dual-track 'While You Wait' briefing during download and Step 4 interactive walkthrough
  * - Integrates with window.StudioModules.ModalManager, OnboardingGuide, and hasActiveModalForDrop
@@ -223,7 +223,7 @@
             <span class="setup-pack-name">Run Locally on This Computer</span>
             <span class="setup-badge ok">Free · Default</span>
           </div>
-          <div class="setup-pack-note">Runs directly on your hardware with Barbatos. Nothing is sent to Onyx and no account is required.</div>
+          <div class="setup-pack-note">The model runs on this computer. Nothing is sent to Onyx and you need no account.</div>
           <div class="setup-pack-fit">Includes hardware check, verified Hugging Face model download, local connectors, and phone pairing.</div>
         </button>
 
@@ -550,7 +550,7 @@
     );
 
     if (sub) {
-      sub.textContent = 'Select a verified Barbatos pack matched to your machine. Weights download publicly from Hugging Face with SHA-256 verification.';
+      sub.textContent = 'Pick a model that fits this computer. It is downloaded from Hugging Face and checked before it is used.';
     }
 
     if (state.loading) {
@@ -566,6 +566,11 @@
 
     const compat = state.packs.filter((p) => p.compatible);
     const incompat = state.packs.filter((p) => !p.compatible);
+    // Nothing fits on this computer: offer a model over the internet right here.
+    const openRouter = window.StudioModules?.OpenRouterConnect;
+    const needsCloud = Boolean(openRouter && state.hardware) && !state.error && compat.length === 0;
+    const cloudInUse = needsCloud && openRouter.inUse();
+    if (sub && needsCloud) sub.textContent = 'This computer cannot run a model itself, but Modesty works here with one over the internet.';
 
     const compatCards = compat.map((rec) => {
       const p = rec.pack;
@@ -633,6 +638,7 @@
       <div class="setup-pack-grid">
         ${compatCards || `<div class="setup-empty">${esc(state.noFitMessage || 'No compatible model packs were found for this machine.')}</div>`}
       </div>
+      ${needsCloud ? '<div class="setup-section-head"><span>A model over the internet</span></div><div class="or-connect" id="setup-openrouter"></div>' : ''}
       ${explainerHtml}
       ${incompatHtml}
     `;
@@ -645,6 +651,7 @@
       <button type="button" class="btn-ghost" id="setup-back-plan-btn">Back to Plan Choice</button>
       ${guideBtnHtml}
       <button type="button" class="btn-ghost" id="setup-skip-btn">Later</button>
+      ${cloudInUse ? '<button type="button" class="btn-primary" id="setup-cloud-done-btn">Start Chatting</button>' : ''}
       ${compat.length > 0 ? `<button type="button" class="btn-primary" id="setup-install-btn" ${hasSelection ? '' : 'disabled'}>Download, Verify &amp; Start</button>` : ''}
     `;
 
@@ -673,6 +680,19 @@
     });
     el('setup-skip-btn')?.addEventListener('click', () => close({ rememberDismiss: true }));
     el('setup-install-btn')?.addEventListener('click', () => startInstall());
+    if (needsCloud) {
+      openRouter.mount(el('setup-openrouter'), {
+        apiFetch: state.host?.apiFetch,
+        style: 'settings',
+        needed: true,
+        onChange: () => { if (state.open && state.step === 'select') renderSelectStep(); },
+      });
+      el('setup-cloud-done-btn')?.addEventListener('click', () => {
+        close({ rememberDismiss: true });
+        state.host?.pollStatus?.();
+        el('msg')?.focus();
+      });
+    }
   }
 
   function renderWaitBriefingSlot() {
@@ -702,7 +722,7 @@
     };
 
     if (sub) {
-      sub.textContent = 'Downloading from Hugging Face, verifying SHA-256 checksum, and starting Barbatos.';
+      sub.textContent = 'Downloading the model, checking it, and starting it. You can close this window, and an interrupted download goes on where it stopped.';
     }
 
     const isError = job.stage === 'error' || Boolean(job.error);
@@ -779,7 +799,7 @@
 
     const res = state.job?.result;
     if (sub) {
-      sub.textContent = 'Your local model is verified, loaded in Barbatos, and ready for chat.';
+      sub.textContent = 'Your model is loaded and ready for chat. From now on it starts together with Modesty.';
     }
 
     const pairingBlock = state.pairing
@@ -803,7 +823,7 @@
         </div>
         <div class="setup-ready-meta">
           <div><span>Active Model</span><code>${esc(res?.served_model_id || state.selectedPackId)}</code></div>
-          <div><span>Engine Endpoint</span><code>${esc(res?.base_url || 'http://127.0.0.1:8012/v1')}</code></div>
+          <div><span>Engine Endpoint</span><code>${esc(res?.base_url || 'http://127.0.0.1:8717/v1')}</code></div>
           <div><span>Pack Path</span><code>${esc(res?.pack_path || '')}</code></div>
         </div>
       </div>
@@ -886,7 +906,11 @@
     try {
       const apiFetch = state.host?.apiFetch;
       if (!apiFetch) throw new Error('Gateway API unavailable');
-      const res = await apiFetch(`/api/setup/recommendations?refresh=${forceRefresh ? '1' : '0'}`);
+      const [res, models] = await Promise.all([
+        apiFetch(`/api/setup/recommendations?refresh=${forceRefresh ? '1' : '0'}`),
+        apiFetch('/api/models').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      ]);
+      window.StudioModules?.OpenRouterConnect?.setStatus(models);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       state.hardware = data.hardware || null;
@@ -1106,7 +1130,7 @@
       if (!res.ok) return;
       const st = await res.json();
       if (st?.first_run_needed && !st?.engine_running) {
-        // Also check whether an external Barbatos is already loaded and serving.
+        // Also check whether another model server is already loaded and serving.
         const healthRes = await host.apiFetch('/api/status?live=1').catch(() => null);
         const health = healthRes && healthRes.ok ? await healthRes.json().catch(() => null) : null;
         const alreadyLoaded = Boolean(health?.basalt?.reachable && health?.basalt?.loaded);

@@ -165,6 +165,7 @@
         <div class="settings-subnav-inner">
           <div class="subnav-group">Assistant</div>
           <button type="button" class="subnav-tab active" data-subview="settings"><span>General</span></button>
+          <button type="button" class="subnav-tab" data-subview="abilities"><span>Abilities</span></button>
           <button type="button" class="subnav-tab" data-subview="appearance"><span>Appearance</span></button>
           <button type="button" class="subnav-tab" data-subview="memory"><span>Memory</span></button>
           <div class="subnav-group">Connections</div>
@@ -504,6 +505,19 @@
         </div>
       </section>
 
+      <!-- ABILITIES VIEW -->
+      <section class="view" id="view-abilities">
+        <div class="page-scroll">
+          <div class="page-column set-page">
+            <div class="page-intro">
+              <h2>Abilities</h2>
+              <p>What Modesty may do. Switch these on or off at any time; each says whether it works on this computer.</p>
+            </div>
+            <div class="ab-cards" id="set-abilities"></div>
+          </div>
+        </div>
+      </section>
+
       <!-- PERMISSIONS & APPROVALS VIEW -->
       <section class="view" id="view-approvals">
         <div class="page-scroll">
@@ -536,6 +550,19 @@
                     <div class="toggle-sub">Applies patches that pass sandbox tests, and saves a backup first.</div>
                   </div>
                   <input type="checkbox" id="set-auto-diff" checked />
+                </label>
+              </div>
+            </section>
+
+            <section class="set-section hidden" id="mic-setting">
+              <div class="card-head"><div><h3>Microphone</h3></div></div>
+              <div class="set-group toggle-list">
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Modesty may listen</div>
+                    <div class="toggle-sub">Only while you talk to it. Off means it asks you again first.</div>
+                  </div>
+                  <input type="checkbox" id="set-microphone" />
                 </label>
               </div>
             </section>
@@ -1243,6 +1270,8 @@
   <script src="modules/onboarding-guide.js"></script>
   <script src="modules/setup-wizard.js"></script>
   <script src="modules/openrouter-connect.js"></script>
+  <script src="modules/memory-import.js"></script>
+  <script src="modules/abilities.js"></script>
   <script src="modules/welcome-experience.js"></script>
   <script src="modules/model-deck.js"></script>
   <script src="modules/people-icons.js"></script>

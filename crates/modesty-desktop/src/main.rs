@@ -364,9 +364,13 @@ fn resolve_desktop_dir() -> Option<PathBuf> {
     if home_cand.join("renderer/index.html").is_file() {
         return Some(home_cand);
     }
-    let compile_cand = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../desktop");
-    if compile_cand.join("renderer/index.html").is_file() {
-        return Some(compile_cand.canonicalize().unwrap_or(compile_cand));
+    // Only while developing: a released program must not carry the folder it was built in.
+    #[cfg(debug_assertions)]
+    {
+        let compile_cand = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../desktop");
+        if compile_cand.join("renderer/index.html").is_file() {
+            return Some(compile_cand.canonicalize().unwrap_or(compile_cand));
+        }
     }
     None
 }
@@ -557,13 +561,31 @@ fn no_console(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// Modesty works in the folder its server starts in. Opened from the Finder that is the top of the
+/// disk, which nobody can write to, and on Windows it can be the program's own folder. Both become
+/// the home folder; any other folder stays, so a start from a project in a terminal works there.
+fn backend_dir(start: Option<PathBuf>, program: Option<&Path>, home: Option<PathBuf>) -> PathBuf {
+    let home = home.unwrap_or_else(|| PathBuf::from("."));
+    match start {
+        Some(dir) if dir.parent().is_some() && program != Some(dir.as_path()) => dir,
+        _ => home,
+    }
+}
+
 fn ensure_local_backend(api_base: &str, bind_addr: &str) -> Option<Child> {
     if !is_loopback_url(api_base) || tcp_reachable(bind_addr) {
         return None;
     }
     let bin = resolve_modesty_bin()?;
+    let program = std::env::current_exe().ok();
+    let dir = backend_dir(
+        std::env::current_dir().ok(),
+        program.as_deref().and_then(Path::parent),
+        dirs::home_dir(),
+    );
     let mut child = no_console(&mut Command::new(bin))
         .args(["serve", "--bind", bind_addr])
+        .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
@@ -1336,6 +1358,9 @@ fn guarded_script(label: &str, body: &str) -> String {
     )
 }
 
+/// Size of the main window where the screen has room for it, and the smallest it may get.
+const MAIN_SIZE: (f64, f64) = (1340.0, 860.0);
+const MAIN_MIN_SIZE: (f64, f64) = (920.0, 620.0);
 const REQUESTS_CARD_W: f64 = 380.0;
 const REQUESTS_CARD_H: f64 = 176.0;
 const REQUESTS_POLL: Duration = Duration::from_secs(2);
@@ -1527,6 +1552,60 @@ fn work_area(window: &Window) -> Option<ScreenArea> {
 #[cfg(not(windows))]
 fn work_area(_window: &Window) -> Option<ScreenArea> {
     None
+}
+
+/// Room left for the menu bar, the Dock or a panel where the system does not tell us its size.
+const UNKNOWN_BARS_H: f64 = 90.0;
+
+/// The largest size up to `want` that fits into `area` with the window's own `border` around it.
+fn fitted_size(want: (f64, f64), area: (f64, f64), border: (f64, f64)) -> (f64, f64) {
+    (
+        want.0.min(area.0 - border.0).max(1.0),
+        want.1.min(area.1 - border.1).max(1.0),
+    )
+}
+
+/// Keeps the main window inside the usable part of the screen. Windows opens a window at the size
+/// asked for, so on a small or enlarged screen the message box ended up behind the taskbar.
+fn fit_main_window(window: &Window) {
+    let Some(monitor) = window
+        .current_monitor()
+        .or_else(|| window.primary_monitor())
+    else {
+        return;
+    };
+    let scale = monitor.scale_factor();
+    let known = work_area(window);
+    let (pos, size) = known.unwrap_or_else(|| (monitor.position(), monitor.size()));
+    let pos = pos.to_logical::<f64>(scale);
+    let mut area = size.to_logical::<f64>(scale);
+    if known.is_none() {
+        area.height -= UNKNOWN_BARS_H;
+    }
+    if area.width < 1.0 || area.height < 1.0 {
+        return;
+    }
+    let outer = window.outer_size().to_logical::<f64>(scale);
+    let inner = window.inner_size().to_logical::<f64>(scale);
+    let border = (
+        (outer.width - inner.width).max(0.0),
+        (outer.height - inner.height).max(0.0),
+    );
+    let area = (area.width, area.height);
+    let min = fitted_size(MAIN_MIN_SIZE, area, border);
+    let fit = fitted_size(MAIN_SIZE, area, border);
+    if min != MAIN_MIN_SIZE {
+        window.set_min_inner_size(Some(LogicalSize::new(min.0, min.1)));
+    }
+    if fit != MAIN_SIZE {
+        window.set_inner_size(LogicalSize::new(fit.0, fit.1));
+    }
+    if known.is_some() {
+        window.set_outer_position(LogicalPosition::new(
+            pos.x + ((area.0 - fit.0 - border.0) / 2.0).max(0.0),
+            pos.y + ((area.1 - fit.1 - border.1) / 2.0).max(0.0),
+        ));
+    }
 }
 
 fn snap_widget(window: &Window, corner: &str) -> Option<(i32, i32)> {
@@ -2230,8 +2309,8 @@ fn main() -> wry::Result<()> {
         let native_bar = std::env::var("MODESTY_NATIVE_TITLEBAR").as_deref() == Ok("1");
         let main_wb = wb
             .with_title("Modesty")
-            .with_inner_size(LogicalSize::new(1340.0, 860.0))
-            .with_min_inner_size(LogicalSize::new(920.0, 620.0))
+            .with_inner_size(LogicalSize::new(MAIN_SIZE.0, MAIN_SIZE.1))
+            .with_min_inner_size(LogicalSize::new(MAIN_MIN_SIZE.0, MAIN_MIN_SIZE.1))
             .with_decorations(native_bar)
             .with_transparent(glass_window)
             // Stay hidden until the first page load finishes: the window
@@ -2283,6 +2362,8 @@ fn main() -> wry::Result<()> {
         } else {
             let _ = snap_widget(&window, "bottom-right");
         }
+    } else {
+        fit_main_window(&window);
     }
 
     #[cfg(windows)]
@@ -2500,6 +2581,44 @@ fn main() -> wry::Result<()> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn the_server_never_works_at_the_top_of_the_disk_or_among_the_programs() {
+        let home = std::env::temp_dir().join("home");
+        let programs = home.join("programs");
+        let project = home.join("project");
+        let top = home.ancestors().last().unwrap().to_path_buf();
+        let dir = |start: Option<&PathBuf>| {
+            backend_dir(start.cloned(), Some(&programs), Some(home.clone()))
+        };
+        assert_eq!(dir(Some(&top)), home);
+        assert_eq!(dir(Some(&programs)), home);
+        assert_eq!(dir(None), home);
+        assert_eq!(dir(Some(&project)), project);
+        assert_eq!(dir(Some(&home)), home);
+    }
+
+    #[test]
+    fn main_window_never_gets_larger_than_the_screen() {
+        let border = (16.0, 9.0);
+        // Room enough: the size asked for.
+        assert_eq!(fitted_size(MAIN_SIZE, (1920.0, 1032.0), border), MAIN_SIZE);
+        // 1920 x 1080 enlarged to 125 %: only the height has to give.
+        assert_eq!(
+            fitted_size(MAIN_SIZE, (1536.0, 816.0), border),
+            (1340.0, 807.0)
+        );
+        // Enlarged to 150 %.
+        assert_eq!(
+            fitted_size(MAIN_SIZE, (1280.0, 672.0), border),
+            (1264.0, 663.0)
+        );
+        // Smaller than the smallest size: that one gives way too.
+        assert_eq!(
+            fitted_size(MAIN_MIN_SIZE, (1093.0, 566.0), border),
+            (920.0, 557.0)
+        );
+    }
 
     #[test]
     fn media_permissions_default_deny_until_explicitly_granted() {

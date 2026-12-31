@@ -1,5 +1,5 @@
 /* Modesty Desktop - Personal Commissioning (plain form)
- * - 6 quiet calibration plates: intro -> purpose -> boundaries -> voice_devices -> engine -> commission
+ * - 7 quiet calibration plates: intro -> purpose -> boundaries -> voice_devices -> engine -> abilities -> commission
  * - A plain form: each step shows a short heading and one line of text. No figure, voice or sounds.
  * - Persists real preferences on Save & Enter Workspace:
  *   - USER.md profile & personal boundaries via POST /api/memory (idempotent section merge)
@@ -7,6 +7,7 @@
  *   - OutputMode (plain STE-100 / standard / technical) via ModestyOutputMode
  *   - Hardware & local model pack calibration via /api/setup/*
  *   - Optional OpenRouter sign-in for cloud models (openrouter-connect.js)
+ *   - Web search, browser and memories from another assistant (abilities.js)
  *   - Optional Phone QR pairing via /api/pairing.svg when user selects phone access
  * - Zero em dashes (enforced by tests)
  */
@@ -15,7 +16,7 @@
 
   const COMPLETED_KEY = 'modesty_welcome_completed';
   const PROFILE_KEY = 'modesty_commissioning_profile_v1';
-  const PLATES = ['intro', 'purpose', 'boundaries', 'voice_devices', 'engine', 'commission'];
+  const PLATES = ['intro', 'purpose', 'boundaries', 'voice_devices', 'engine', 'abilities', 'commission'];
 
   const PLATE_META = {
     intro: { idx: '01', code: 'INTRODUCTION', short: 'You' },
@@ -23,7 +24,8 @@
     boundaries: { idx: '03', code: 'BOUNDARIES', short: 'Boundaries' },
     voice_devices: { idx: '04', code: 'STYLE & DEVICES', short: 'Setup' },
     engine: { idx: '05', code: 'LOCAL ENGINE', short: 'Engine' },
-    commission: { idx: '06', code: 'COMMISSION', short: 'Summary' },
+    abilities: { idx: '06', code: 'ABILITIES', short: 'Abilities' },
+    commission: { idx: '07', code: 'COMMISSION', short: 'Summary' },
   };
 
   // What each step shows on screen: a short heading and one line under it.
@@ -33,7 +35,8 @@
     boundaries: { title: 'Set the house rules', lead: 'Choose how much freedom I get, and name anything I should not touch.' },
     voice_devices: { title: 'How should I write to you, and where?', lead: 'Plain wording or the technical detail. This computer only, or your phone and other machines too.' },
     engine: { title: 'Checking this machine', lead: 'Models that run on this machine keep everything you type on it.' },
-    commission: { title: 'Review and finish', lead: 'Nothing is saved until you confirm.' },
+    abilities: { title: 'What may I do?', lead: 'These work at once, and you can change them at any time in Settings, Abilities.' },
+    commission: { title: 'Review and finish', lead: 'Your answers are saved when you confirm.' },
   };
 
   const USE_CASES = [
@@ -503,6 +506,7 @@
   }
 
   const openRouter = () => window.StudioModules?.OpenRouterConnect;
+  const abilities = () => window.StudioModules?.Abilities;
 
   async function loadEngineData() {
     state.loadingHw = true;
@@ -528,7 +532,7 @@
         if (rec) {
           state.hardware = rec.hardware || null;
           state.noFitMessage = rec.no_fit_message || '';
-          state.packs = Array.isArray(rec.recommendations) ? rec.recommendations : [];
+          state.packs = Array.isArray(rec.packs) ? rec.packs : [];
           const pick = state.packs.find((p) => p.compatible && p.recommended) || state.packs.find((p) => p.compatible);
           state.selectedPackId = pick ? pick.pack.pack_id : '';
         }
@@ -624,6 +628,7 @@
     if (!state.selectedPackId || !state.host?.apiFetch) return;
     state.installStarted = true;
     state.job = { stage: 'queued', progress_pct: 2, message: 'Preparing verified download...' };
+    if (state.open && state.plate === 'engine') renderPlate();
     renderInstallDock();
     try {
       const res = await state.host.apiFetch('/api/setup/install', {
@@ -958,6 +963,12 @@
       const ramStr = state.hardware ? formatGib(state.hardware.ram?.total_mib) : '...';
       const diskStr = state.hardware ? formatBytes(state.hardware.disk?.free_bytes) : '...';
 
+      // Nothing fits on this computer: a model over the internet is then the way to start.
+      const needsCloud = Boolean(state.hardware) && !state.loadingHw && !state.engineAlreadyReady && compat.length === 0;
+      const canInstall = !state.engineAlreadyReady && compat.length > 0 && state.selectedPackId && !state.installStarted;
+      // The main button is whatever gets this computer a model; moving on comes after that.
+      const modelMissing = (needsCloud || canInstall) && !openRouter()?.inUse?.();
+
       const engineBody = state.engineAlreadyReady
         ? `
           <div class="comm-status-plate ok">
@@ -1000,20 +1011,23 @@
         ` : ''}
         ${state.hwError ? `<div class="comm-err-line" role="alert">${esc(state.hwError)}</div>` : ''}
         ${engineBody}
-        <div class="comm-section-label">Cloud models (optional)</div>
+        <div class="comm-section-label">${needsCloud ? 'A model over the internet' : 'Cloud models (optional)'}</div>
         <div class="or-connect comm-empty-box" id="comm-openrouter"></div>
         <div class="comm-plate-foot">
           <button type="button" class="comm-key-ghost" id="comm-back-btn">Back</button>
           <div class="comm-foot-acts">
-            ${!state.engineAlreadyReady && compat.length > 0 && state.selectedPackId && !state.installStarted
-              ? '<button type="button" class="comm-key-ghost" id="comm-install-btn">Download &amp; Verify</button>'
-              : ''}
-            <button type="button" class="comm-key-primary" id="comm-next-btn">Review Profile</button>
+            ${canInstall ? `<button type="button" class="${modelMissing ? 'comm-key-primary' : 'comm-key-ghost'}" id="comm-install-btn">Download &amp; Verify</button>` : ''}
+            <button type="button" class="${modelMissing ? 'comm-key-ghost' : 'comm-key-primary'}" id="comm-next-btn">Continue</button>
           </div>
         </div>
       `;
 
-      openRouter()?.mount(el('comm-openrouter'), { apiFetch: state.host?.apiFetch, style: 'setup' });
+      openRouter()?.mount(el('comm-openrouter'), {
+        apiFetch: state.host?.apiFetch,
+        style: 'setup',
+        needed: needsCloud,
+        onChange: () => { if (state.open && state.plate === 'engine') renderPlate(); },
+      });
       col.querySelectorAll('[data-pack]').forEach((btn) => {
         btn.addEventListener('click', () => {
           state.selectedPackId = btn.dataset.pack || '';
@@ -1022,11 +1036,29 @@
       });
       el('comm-install-btn')?.addEventListener('click', () => { startInstall(); });
       el('comm-back-btn')?.addEventListener('click', () => { goToPlate('voice_devices'); });
+      el('comm-next-btn')?.addEventListener('click', () => { goToPlate('abilities'); });
+      return;
+    }
+
+    if (state.plate === 'abilities') {
+      const asks = state.guardrails.includes('offline_first');
+      col.innerHTML = `
+        ${asks ? '<p class="or-line">You chose "Ask before going online", so I check with you before I use the web.</p>' : ''}
+        <div class="ab-cards" id="comm-abilities"></div>
+        <div class="comm-plate-foot">
+          <button type="button" class="comm-key-ghost" id="comm-back-btn">Back</button>
+          <div class="comm-foot-acts">
+            <button type="button" class="comm-key-primary" id="comm-next-btn">Review Profile</button>
+          </div>
+        </div>
+      `;
+      abilities()?.mount(el('comm-abilities'), { apiFetch: state.host?.apiFetch, style: 'setup' });
+      el('comm-back-btn')?.addEventListener('click', () => { goToPlate('engine'); });
       el('comm-next-btn')?.addEventListener('click', () => { goToPlate('commission'); });
       return;
     }
 
-    // Plate 06: Commission Build Sheet
+    // Plate 07: Commission Build Sheet
     const tierObj = COMFORT_TIERS.find((t) => t.id === state.comfortTier) || COMFORT_TIERS[0];
     const voiceObj = VOICE_MODES.find((v) => v.id === state.outputMode) || VOICE_MODES[0];
     const devObj = DEVICE_MODES.find((d) => d.id === state.deviceMode) || DEVICE_MODES[0];
@@ -1037,6 +1069,7 @@
 
     const pro = proClient();
     const cloudModels = openRouter()?.summary() || '';
+    const canDo = pro ? '' : abilities()?.summary() || '';
     const localEngine = state.engineAlreadyReady ? state.activeModelName : state.selectedPackId;
     const engineLine = pro
       ? 'Modesty Pro (hosted)'
@@ -1068,6 +1101,7 @@
         <div class="comm-manifest-row"><span>SUGGESTED SCOPE</span><strong>${esc(scopeRec)}${state.offLimits.trim() ? ` · Off-limits: ${esc(state.offLimits.trim())}` : ''}</strong></div>
         <div class="comm-manifest-row"><span>DEVICES</span><strong>${esc(devObj.label)}</strong></div>
         <div class="comm-manifest-row"><span>ENGINE</span><strong>${esc(engineLine)}</strong></div>
+        ${canDo ? `<div class="comm-manifest-row"><span>ABILITIES</span><strong>${esc(canDo)}</strong></div>` : ''}
       </div>
       ${deviceExtra}
       ${pro ? '<div class="comm-device-note">Your profile and permissions will be saved on your hosted Modesty Pro gateway, not on this computer.</div>' : ''}
@@ -1086,7 +1120,7 @@
       </div>
     `;
 
-    el('comm-back-btn')?.addEventListener('click', () => { goToPlate(state.runMode === 'pro_hosted' ? 'voice_devices' : 'engine'); });
+    el('comm-back-btn')?.addEventListener('click', () => { goToPlate(state.runMode === 'pro_hosted' ? 'voice_devices' : 'abilities'); });
     el('comm-save-btn')?.addEventListener('click', () => commitCommissioning());
     col.querySelectorAll('[data-start-prompt]').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -1122,14 +1156,21 @@
 
   function goToPlate(plate, opts = {}) {
     if (!PLATES.includes(plate)) return;
-    // The step rail can jump anywhere. Pro has no local engine step, and its key comes first.
+    // The step rail can jump anywhere. Pro has no local engine step, its abilities are set on the
+    // hosted gateway, and its key comes first.
+    const local = plate === 'engine' || plate === 'abilities';
     if (state.runMode === 'pro_hosted') {
-      if (!proClient() && (plate === 'engine' || plate === 'commission')) plate = 'voice_devices';
-      else if (plate === 'engine') plate = 'commission';
+      if (!proClient() && (local || plate === 'commission')) plate = 'voice_devices';
+      else if (local) plate = 'commission';
     }
+    // The pages share one scrolling box: a new page starts at its top, not where the last one was left.
+    const box = el('comm-stage-scroll');
+    if (box && state.plate !== plate) box.scrollTop = 0;
     state.plate = plate;
     if (plate === 'engine') {
       loadEngineData();
+    } else if (plate === 'abilities') {
+      abilities()?.load(state.host?.apiFetch);
     } else if (plate === 'commission') {
       loadPhonePairingPreview();
     }

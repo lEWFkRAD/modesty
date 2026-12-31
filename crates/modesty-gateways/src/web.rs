@@ -507,6 +507,43 @@ pub(crate) fn kokoro_voice_catalog() -> Vec<Value> {
     ]
 }
 
+/// What a speech service says to a plain look at its address, which only takes recordings: "not like
+/// this", or that it needs a key. A page or "not found" comes from some other program on that port.
+pub(crate) fn is_speech_service_answer(status: u16) -> bool {
+    matches!(status, 400 | 401 | 403 | 405 | 411 | 415 | 422)
+}
+
+async fn speech_service_answers(url: &str) -> bool {
+    voice_http()
+        .get(url)
+        .timeout(Duration::from_millis(1500))
+        .send()
+        .await
+        .is_ok_and(|resp| is_speech_service_answer(resp.status().as_u16()))
+}
+
+/// `GET /api/voice/status`: whether anything here can turn speech into text, so that an app only
+/// offers to listen where that works.
+pub(crate) async fn api_voice_status() -> Json<Value> {
+    let mut urls: Vec<String> = Vec::new();
+    // Live talk and a finished recording look for the service on different ports.
+    for default_url in ["http://127.0.0.1:8120/stt", "http://127.0.0.1:8090/stt"] {
+        for (_, url) in resolve_voice_targets(
+            "MODESTY_STT_URL",
+            "MODESTY_STT_FALLBACK_URL",
+            default_url,
+            "/stt",
+        ) {
+            if !urls.contains(&url) {
+                urls.push(url);
+            }
+        }
+    }
+    let answers = futures_util::future::join_all(urls.iter().map(|u| speech_service_answers(u)));
+    let speech_to_text = answers.await.into_iter().any(|yes| yes);
+    Json(json!({ "ok": true, "speech_to_text": speech_to_text }))
+}
+
 pub(crate) async fn api_voice_voices() -> Json<Value> {
     let targets = resolve_voice_targets(
         "MODESTY_TTS_URL",
@@ -1719,5 +1756,20 @@ mod pairing_tests {
         assert_eq!(offer.mode, "cloudflare_platform");
         assert_eq!(offer.url, "https://cust-42.modesty.onyxisystems.com");
         assert_eq!(offer.token, "cf-tok");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_speech_service_answer;
+
+    #[test]
+    fn only_a_speech_service_counts_not_any_program_on_its_port() {
+        // The services here take recordings by POST and turn a plain look away.
+        assert!(is_speech_service_answer(405));
+        assert!(is_speech_service_answer(401));
+        for other in [200, 204, 302, 404, 500, 502, 503] {
+            assert!(!is_speech_service_answer(other), "{other}");
+        }
     }
 }

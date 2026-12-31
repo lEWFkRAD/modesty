@@ -867,6 +867,26 @@ impl<'a> TurnRunner<'a> {
             ))));
             return Some(RoundErrorRetry::Continue);
         }
+        if is_retryable_transient_error(e) && !self.mp.is_cloud {
+            let mut starting = self.rt.local_model_starting.subscribe();
+            if *starting.borrow() {
+                self.reason(
+                    "\n[Your model is still starting. The answer follows as soon as it is \
+                     ready.]\n"
+                        .to_string(),
+                );
+                let cancelled = tokio::select! {
+                    biased;
+                    _ = wait_turn_cancelled(&mut self.cancel_rx) => true,
+                    _ = starting.wait_for(|starting| !starting) => false,
+                };
+                if cancelled {
+                    self.c.cancelled = true;
+                    return Some(RoundErrorRetry::Cancelled);
+                }
+                return Some(RoundErrorRetry::Continue);
+            }
+        }
         if is_retryable_transient_error(e) && retry_state.transient_retries < MAX_RETRIES {
             retry_state.transient_retries += 1;
             let err: String = self.rt.scrub(&e.to_string()).chars().take(180).collect();

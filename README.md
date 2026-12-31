@@ -188,7 +188,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) and [desktop/BRAND.md](desktop/BRAND.md) 
 - **Rust 1.80+** (`cargo`, `rustc`)
 - **WebKitGTK / GTK 3 dev libraries on Linux** (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`) when building `modesty-desktop`
 - **Node.js 20+** (optional, only needed to run `node desktop/check.mjs` and `node --test desktop/tests/*.test.mjs`)
-- A **[Barbatos](https://github.com/lEWFkRAD/barbatos)** or OpenAI-compatible backend (defaults to `http://127.0.0.1:8010/v1`)
+- A model. `modesty setup` (or the setup screen of the desktop app) downloads one that fits an NVIDIA card with 11 GB or more, or an Apple Silicon Mac with 16 GB or more, and runs it with [llama.cpp](https://github.com/ggml-org/llama.cpp). You can also connect **[Barbatos](https://github.com/lEWFkRAD/barbatos)** or any OpenAI-compatible server (default address `http://127.0.0.1:8010/v1`)
 
 ### Build & Run the Rust Harness
 
@@ -345,6 +345,7 @@ Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md), [CODE
 
 - **Modesty**: built by Jeffrey A. Watts of Onyx Intelligence Systems LLC, with Nicho and Glizzy.
 - **Barbatos**: the Onyx native-TIR inference engine Modesty runs on, built by Jeffrey A. Watts.
+- **[llama.cpp](https://github.com/ggml-org/llama.cpp)** (MIT) by Georgi Gerganov and contributors: runs the model that setup installs.
 - **TurboFit**: adaptive local-inference runtime and Hermes Agent provider by Christopher Hardwick (SouthpawIN); Jeffrey A. Watts is a contributor.
 
 Modesty is open source software released under the MIT License. Copyright (c) 2026 Onyx Intelligence Systems LLC. See [LICENSE](LICENSE) and [LICENSING.md](LICENSING.md).
@@ -355,16 +356,17 @@ Want to try Modesty before it's fully polished? Here's how:
 
 ### Install
 
-Installers are on the [releases page](https://github.com/lEWFkRAD/modesty/releases/latest). Each release lists a SHA-256 for every file in `SHA256SUMS.txt`.
+Modesty 1.0 is for macOS and Linux. The installers are on the [releases page](https://github.com/lEWFkRAD/modesty/releases/latest). Each release lists a SHA-256 for every file in `SHA256SUMS.txt`.
 
 | System | File | How |
 | --- | --- | --- |
-| Windows 10/11 x64 | `Modesty-<version>-windows-x64.zip` | Unzip anywhere and run `modesty-desktop.exe`. Needs the Microsoft Edge WebView2 runtime, which Windows 11 includes. |
 | macOS, Apple Silicon | `Modesty-<version>-macos-arm64.dmg` | Open it and drag Modesty to Applications. |
 | Debian, Ubuntu x86_64 | `Modesty-<version>-linux-x86_64.deb` | `sudo apt install ./Modesty-<version>-linux-x86_64.deb` |
 | Other Linux x86_64 | `Modesty-<version>-linux-x86_64.tar.gz` | Unpack and run `bin/modesty-desktop`. Needs WebKitGTK 4.1 and GTK 3. |
 
-The installers are not yet signed with a paid developer certificate. Windows SmartScreen may show "Windows protected your PC": choose **More info**, then **Run anyway**. macOS will refuse to open the app the first time: open **System Settings › Privacy & Security** and choose **Open Anyway**. Check the file against `SHA256SUMS.txt` first. No Intel Mac build ships; build from source (below).
+The macOS app is signed and checked by Apple, so it opens like any other app you download. No Intel Mac build ships; build from source (below).
+
+**Windows 10/11:** the installer follows once our code-signing certificate is issued. Until then, build from source.
 
 ### Quick install from a terminal (Linux x86_64, macOS Apple Silicon)
 

@@ -182,6 +182,48 @@ test('A machine that fits no pack sees what else to connect, and cannot start a 
   assert.match(html, /No compatible model packs were found for this machine\./);
 });
 
+test('Where no model fits, the setup window offers a model over the internet', async () => {
+  const dom = createMockDom();
+  let mounted = null;
+  let inUse = false;
+  let status = null;
+  const wizard = loadWizard(dom, {
+    OpenRouterConnect: { mount: (_el, opts) => { mounted = opts; }, setStatus: (m) => { status = m; }, inUse: () => inUse },
+  });
+  let compatible = false;
+  await wizard.init({
+    apiFetch: async (url) => ({
+      ok: true,
+      json: async () => {
+        if (url === '/api/models') return { active_model: 'm', routers: { openrouter: false } };
+        if (!url.startsWith('/api/setup/recommendations')) return { first_run_needed: false };
+        return {
+          hardware: { gpus: [], ram: { total_mib: 16384 }, disk: { free_bytes: 50e9 }, cpu: { model: 'CPU', logical_cores: 8 } },
+          packs: [{ compatible, recommended: compatible, fit_reason: '', pack: { pack_id: 'pack-a', display_name: 'Pack A' } }],
+          no_fit_message: compatible ? undefined : 'No model fits.',
+        };
+      },
+    }),
+  });
+  const html = (id) => dom.byId.get(id).innerHTML;
+
+  await wizard.open({ step: 'select' });
+  assert.equal(status.active_model, 'm');
+  assert.match(html('setup-wizard-body'), /A model over the internet/);
+  assert.equal(mounted.needed, true);
+  assert.doesNotMatch(html('setup-wizard-foot'), /Start Chatting/);
+  inUse = true;
+  mounted.onChange();
+  assert.match(html('setup-wizard-foot'), /Start Chatting/);
+
+  // A computer with a fitting model keeps its own way.
+  compatible = true;
+  mounted = null;
+  await wizard.open({ step: 'select' });
+  assert.equal(mounted, null);
+  assert.doesNotMatch(html('setup-wizard-body'), /A model over the internet/);
+});
+
 test('MOD-1150: Pro activation exchanges key, hides raw gateway token, and handles revocation with free fallback', async () => {
   const dom = createMockDom();
   const wizard = loadWizard(dom);

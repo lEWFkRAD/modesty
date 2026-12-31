@@ -27,7 +27,7 @@ pub(crate) const DEFAULT_MAX_TOKENS: u32 = 16384;
 pub(crate) const DEFAULT_REASONING_BUDGET_TOKENS: u32 = 12288;
 pub const DEFAULT_RELAY_URL: &str = "https://relay.onyxisystems.com";
 pub const DEFAULT_RECOMMENDATIONS_URL: &str =
-    "https://raw.githubusercontent.com/lEWFkRAD/modesty/main/data/model-recommendations.v1.json";
+    "https://raw.githubusercontent.com/lEWFkRAD/modesty/main/data/model-recommendations.v2.json";
 
 fn default_hindsight_url() -> String {
     DEFAULT_HINDSIGHT_URL.to_string()
@@ -366,6 +366,9 @@ pub struct ModestyConfig {
     /// off as well where `other_work_enabled` is off.
     #[serde(default = "default_true")]
     pub project_work_enabled: bool,
+    /// Search the web and read web pages. The user's own switch, in setup and in Settings.
+    #[serde(default = "default_true")]
+    pub web_enabled: bool,
     /// Chronoception (elapsed-time awareness) configuration: injects compact wall-clock
     /// `<turn-clock>` timestamps and one-shot idle-gap notices so the model can judge staleness.
     #[serde(default)]
@@ -771,6 +774,7 @@ impl Default for ModestyConfig {
             resource_meter_enabled: true,
             other_work_enabled: true,
             project_work_enabled: true,
+            web_enabled: true,
             chronoception: ChronoceptionConfig::default(),
             proprioception: ProprioceptionConfig::default(),
             extension_controls: ExtensionControlsConfig::default(),
@@ -988,6 +992,7 @@ impl ModestyConfig {
         merged.resource_meter_enabled = user.resource_meter_enabled;
         merged.other_work_enabled &= user.other_work_enabled;
         merged.project_work_enabled &= user.project_work_enabled;
+        merged.web_enabled &= user.web_enabled;
         merged.chronoception = user.chronoception;
         merged.proprioception = user.proprioception;
         merged.extension_controls.sites_enabled &= user.extension_controls.sites_enabled;
@@ -1223,6 +1228,11 @@ pub fn default_modesty_data_dir() -> PathBuf {
             return ModestyConfig::expand_path(trimmed);
         }
     }
+    account_modesty_data_dir()
+}
+
+/// The data folder of the Modesty that belongs to this account, whatever this one was told to use.
+pub fn account_modesty_data_dir() -> PathBuf {
     let local_app_data = std::env::var("LOCALAPPDATA")
         .ok()
         .filter(|s| !s.trim().is_empty())

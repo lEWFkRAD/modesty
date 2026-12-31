@@ -32,6 +32,7 @@ qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 modesty-core = { path = "../modesty-core" }
 modesty-effects = { path = "../modesty-effects" }
 modesty-plugins = { path = "../modesty-plugins" }
+modesty-browser = { path = "../modesty-browser" }
 modesty-secrets = { path = "../modesty-secrets" }
 modesty-rsi = { path = "../modesty-rsi" }
 modesty-peer = { path = "../modesty-peer" }

@@ -30,8 +30,12 @@
   let voiceStream = null;
   let voiceProcNode = null;
   let voiceActive = false;
+  let voiceStarting = false;
   let mediaRec = null;
   let recChunks = [];
+  // Whether a speech service answers: true, false, or null while nobody has said so yet.
+  let speechReady = null;
+  let speechTries = 0;
 
   let earconCtx = null;
   let ttsPlayer = null;
@@ -327,6 +331,89 @@
     return `${wsBase}/api/voice/stream${qs}`;
   }
 
+  /* ── May I listen, and can anybody here turn it into text? ───────────── */
+
+  /** Asks the gateway. One from before this question existed says nothing; there talking stays on offer. */
+  async function checkSpeech() {
+    try {
+      const r = await host.apiFetch('/api/voice/status');
+      if (r.status === 404) speechReady = true;
+      else if (r.ok) speechReady = (await r.json())?.speech_to_text === true;
+    } catch {}
+    // The gateway may still be starting.
+    if (speechReady === null && speechTries++ < 12) setTimeout(checkSpeech, 5000);
+    showMicSetting();
+    return speechReady === true;
+  }
+
+  const canListen = () => speechReady === true;
+
+  /** What went wrong with the microphone, in words that say what to do. */
+  function micProblem(err, mac = /mac/i.test(navigator.platform || '')) {
+    const name = err?.name || '';
+    if (name === 'NotAllowedError' || name === 'SecurityError') {
+      return mac
+        ? 'Your Mac blocks the microphone. Allow Modesty in System Settings, Privacy & Security, Microphone.'
+        : 'This computer blocks the microphone. Allow it in the privacy settings and try again.';
+    }
+    if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'No microphone found. Connect one and try again.';
+    if (name === 'NotReadableError' || name === 'AbortError') return 'The microphone does not answer. Another program may be using it.';
+    return 'The microphone did not start. Try again.';
+  }
+
+  async function micAllowed() {
+    try { return (await window.modestyDesktop.getPermissions())?.microphone === true; } catch { return false; }
+  }
+
+  async function allowMic(on) {
+    try { await window.modestyDesktop.setPermission('microphone', on); } catch {}
+    await showMicSetting();
+    return micAllowed();
+  }
+
+  /** The switch under Permissions: there to take the yes back. A browser keeps that itself. */
+  async function showMicSetting() {
+    const box = el('mic-setting');
+    if (!box || !window.modestyDesktop?.getPermissions) return;
+    const on = await micAllowed();
+    el('set-microphone').checked = on;
+    box.classList.toggle('hidden', !on && !canListen());
+  }
+
+  function askForMic() {
+    return new Promise((resolve) => {
+      const back = document.createElement('div');
+      back.className = 'nocturne-modal-backdrop';
+      back.innerHTML = `
+        <div class="nocturne-modal mic-ask" role="dialog" aria-modal="true" aria-labelledby="mic-ask-title">
+          <h3 id="mic-ask-title">May Modesty use the microphone?</h3>
+          <p>Modesty listens from when you start talking to it until you stop it. The sound goes to the speech service this Modesty uses.</p>
+          <p>You can take this back under Permissions.</p>
+          <div class="mic-ask-keys">
+            <button type="button" class="btn-ghost" data-mic="no">Not now</button>
+            <button type="button" class="btn-primary" data-mic="yes">Allow</button>
+          </div>
+        </div>`;
+      const modals = window.StudioModules?.ModalManager;
+      const done = (yes) => { modals?.close?.(back); back.remove(); resolve(yes); };
+      back.addEventListener('click', (e) => {
+        const key = e.target.closest('[data-mic]');
+        if (key || e.target === back) done(key?.dataset.mic === 'yes');
+      });
+      document.body.appendChild(back);
+      modals?.open?.(back, () => done(false), { initialFocus: '[data-mic="yes"]' });
+    });
+  }
+
+  /** The app refuses the microphone until the person said yes once. In a browser the browser asks. */
+  async function mayUseMic() {
+    if (!window.modestyDesktop?.getPermissions || await micAllowed()) return true;
+    if (!(await askForMic())) return false;
+    if (await allowMic(true)) return true;
+    host?.showToast?.('That could not be saved. Try again.', 'error');
+    return false;
+  }
+
   function stopVoice() {
     voiceActive = false;
     const btn = el('desktop-mic-btn');
@@ -344,7 +431,7 @@
 
   async function startVoiceFallbackRecorder() {
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-      host?.showToast?.('Microphone unavailable in this WebView.', 'warn');
+      host?.showToast?.('This window cannot use a microphone.', 'warn');
       return;
     }
     try {
@@ -362,12 +449,16 @@
           r.onerror = () => reject(r.error);
           r.readAsDataURL(blob);
         });
-        const res = await host.apiFetch('/api/voice/stt', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ audio: dataUrl, mime: blob.type || 'audio/webm' }),
-        });
-        const out = await res.json();
+        let out = null;
+        try {
+          const res = await host.apiFetch('/api/voice/stt', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ audio: dataUrl, mime: blob.type || 'audio/webm' }),
+          });
+          out = await res.json();
+        } catch {}
+        if (!out?.ok) host.showToast?.('That could not be turned into text. Try again.', 'error');
         if (out?.ok && out.text) {
           const ta = el('msg');
           if (ta) {
@@ -383,7 +474,7 @@
       updateStrip({ status: '🎙 Recording (tap mic to finish)…' });
     } catch (err) {
       stopVoice();
-      host?.showToast?.(`Mic error: ${err.message || err}`, 'error');
+      host?.showToast?.(micProblem(err), 'warn');
     }
   }
 
@@ -398,7 +489,7 @@
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
       });
     } catch (err) {
-      host?.showToast?.(`Mic permission unavailable: ${err.message || err}`, 'warn');
+      host?.showToast?.(micProblem(err), 'warn');
       return;
     }
 
@@ -499,7 +590,17 @@
       setTimeout(stopVoice, 120);
       return;
     }
-    await startLiveVoice();
+    if (voiceStarting) return;
+    voiceStarting = true;
+    try {
+      if (!(await checkSpeech())) {
+        host?.showToast?.('Modesty cannot listen here: no speech service answers.', 'warn');
+        return;
+      }
+      if (await mayUseMic()) await startLiveVoice();
+    } finally {
+      voiceStarting = false;
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1152,6 +1253,9 @@
     wireControl('vs-cal-btn', startCalibration, { refocus: false });
     wireControl('vs-sim-btn', toggleSimPoint);
     window.addEventListener('mousemove', handleSimMouseMove, { passive: true });
+    el('set-microphone')?.addEventListener('change', (e) => allowMic(e.target.checked));
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) checkSpeech(); });
+    checkSpeech();
 
     window.addEventListener('keydown', (e) => {
       if (calOverlay && calOverlay.isConnected) {
@@ -1171,6 +1275,8 @@
   window.StudioModules = window.StudioModules || {};
   window.StudioModules.VoiceSight = {
     init,
+    canListen,
+    micProblem,
     toggleVoice,
     toggleSight,
     startCalibration,

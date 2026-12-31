@@ -277,6 +277,7 @@ function parseSseDataPayload(frame) {
 const VALID_THEMES = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'daylight', 'oled', 'm01-pill', 'rose', 'sage', 'classic-light'];
 
 const VIEW_TITLES = {
+  abilities: 'Abilities',
   chat: 'Chat',
   people: 'People',
   work: 'Pieces',
@@ -1220,7 +1221,7 @@ function resetChatView() {
   syncEmptyChatLayout();
 }
 
-const SETTINGS_SUBVIEWS = new Set(['settings', 'appearance', 'memory', 'rsi', 'gateways', 'plugins', 'audit', 'approvals', 'devices', 'about']);
+const SETTINGS_SUBVIEWS = new Set(['settings', 'abilities', 'appearance', 'memory', 'rsi', 'gateways', 'plugins', 'audit', 'approvals', 'devices', 'about']);
 
 function switchView(name) {
   const inSettingsHub = SETTINGS_SUBVIEWS.has(name);
@@ -1242,6 +1243,11 @@ function switchView(name) {
   window.StudioModules?.WorkWall?.onViewChange?.(name);
   window.StudioModules?.FirmView?.onViewChange?.(name);
   if (name === 'memory') loadMemory();
+  if (name === 'abilities') {
+    const abilities = window.StudioModules?.Abilities;
+    abilities?.mount($('#set-abilities'), { apiFetch, style: 'settings' });
+    abilities?.load(apiFetch);
+  }
   if (name === 'gateways') loadGateways();
   if (name === 'approvals') { loadApprovals(); loadSettings(); }
   if (name === 'rsi') { loadRsi(); loadNousUsage(); }

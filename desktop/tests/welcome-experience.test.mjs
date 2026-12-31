@@ -62,7 +62,7 @@ test('the main welcome button keeps its fill when the Flat button style removes 
 });
 
 test('commissioning builders produce valid policy patches, scope picks, starters, and idempotent USER.md merges', () => {
-  assert.deepEqual(welcomeApi.PLATES, ['intro', 'purpose', 'boundaries', 'voice_devices', 'engine', 'commission']);
+  assert.deepEqual(welcomeApi.PLATES, ['intro', 'purpose', 'boundaries', 'voice_devices', 'engine', 'abilities', 'commission']);
 
   const ro = welcomeApi.buildPolicyPatch('read_only');
   assert.equal(ro.write_file, 'deny');
@@ -256,6 +256,27 @@ test('first run keeps the message for a machine that fits no model pack', async 
   assert.match(read('renderer/modules/welcome-experience.js'), /comm-empty-box">\$\{esc\(state\.noFitMessage \|\|/);
 });
 
+test('first run picks the recommended model that fits, from the field the gateway sends', async () => {
+  // The gateway's own source names the field, so the two cannot drift apart unnoticed.
+  const gateway = fs.readFileSync(path.join(DESKTOP, '../crates/modesty-gateways/src/routes/setup.rs'), 'utf8');
+  const field = gateway.match(/"(\w+)": report\.packs/)[1];
+  const pack = (pack_id, compatible, recommended) => ({ compatible, recommended, pack: { pack_id, display_name: pack_id } });
+  const { welcome, host } = loadWelcome({
+    responses: {
+      'GET /api/setup/recommendations?refresh=0': [200, {
+        hardware: { gpus: [] },
+        [field]: [pack('too-big', false, true), pack('fits', true, false), pack('fits-best', true, true)],
+        no_fit_message: null,
+      }],
+    },
+  });
+  await welcome.init(host);
+  await welcome.continueFromRunMode();
+  for (let i = 0; i < 20 && !welcome.getState().hardware; i += 1) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(welcome.getState().packs.length, 3);
+  assert.equal(welcome.getState().selectedPackId, 'fits-best');
+});
+
 test('the boundaries step calls its promises instructions, not locks', () => {
   const js = read('renderer/modules/welcome-experience.js');
   assert.doesNotMatch(js, /Strict offline boundary|Private records isolation|Standing Guardrails/);
@@ -273,4 +294,11 @@ test('every phone pairing code is shown large enough to scan', () => {
   for (const [place, found] of Object.entries(shown)) {
     assert.ok(found && Number(found[1]) >= 320, `${place}: ${found?.[1]}px`);
   }
+});
+
+test('a setup page opens at its top, and stays put when it only redraws', () => {
+  const js = read('renderer/modules/welcome-experience.js');
+  const go = js.slice(js.indexOf('function goToPlate('), js.indexOf('function open('));
+  assert.match(go, /if \(box && state\.plate !== plate\) box\.scrollTop = 0;\s*state\.plate = plate;/);
+  assert.equal(js.match(/scrollTop/g).length, 1, 'a redraw of the same page must not move it');
 });

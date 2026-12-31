@@ -10,11 +10,11 @@ versions, branches, and materials released on or after 2026-12-15, and to all
 materials in this repository not covered by a prior public release.
 
 ========================================================================
-1. Third-Party Rust Crates (518 External Workspace Dependencies)
+1. Third-Party Rust Crates (546 External Workspace Dependencies)
 ========================================================================
 
-Modesty incorporates open-source Rust crates resolved in Cargo.lock (518
-external packages across 531 total workspace packages). Full license texts
+Modesty incorporates open-source Rust crates resolved in Cargo.lock (546
+external packages across 560 total workspace packages). Full license texts
 and the complete crate inventory appear in THIRD_PARTY_LICENSES.md.
 
 1.1 Mozilla Public License 2.0 (MPL-2.0) Crates
@@ -146,11 +146,13 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ========================================================================
-3. Complete External Crate Notice Index (518 Crates)
+3. Complete External Crate Notice Index (546 Crates)
 ========================================================================
 
 - adler2 2.0.1 | 0BSD OR MIT OR Apache-2.0 | https://github.com/oyvindln/adler2
+- adobe-cmap-parser 0.4.1 | MIT | https://github.com/jrmuizel/adobe-cmap-parser
 - aead 0.6.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits
+- aes 0.8.4 | MIT OR Apache-2.0 | https://github.com/RustCrypto/block-ciphers
 - allocator-api2 0.2.22 | MIT OR Apache-2.0 | https://github.com/zakarumych/allocator-api2
 - android_system_properties 0.1.6 | MIT OR Apache-2.0 | https://github.com/nical/android_system_properties
 - anstream 1.0.0 | MIT OR Apache-2.0 | https://github.com/rust-cli/anstyle.git
@@ -180,6 +182,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 - blake2 0.11.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes
 - block-buffer 0.10.4 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils
 - block-buffer 0.12.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils
+- block-padding 0.3.3 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils
 - block2 0.6.2 | MIT | https://github.com/madsmtm/objc2
 - bumpalo 3.20.4 | MIT OR Apache-2.0 | https://github.com/fitzgen/bumpalo
 - by_address 1.2.1 | MIT OR Apache-2.0 | https://github.com/mbrubeck/by_address
@@ -189,14 +192,17 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 - cairo-rs 0.18.5 | MIT | https://github.com/gtk-rs/gtk-rs-core
 - cairo-sys-rs 0.18.2 | MIT | https://github.com/gtk-rs/gtk-rs-core
 - castaway 0.2.4 | MIT | https://github.com/sagebind/castaway
+- cbc 0.1.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/block-modes
 - cc 1.12.0 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs
 - cesu8 1.1.0 | Apache-2.0/MIT | https://github.com/emk/cesu8-rs
+- cff-parser 0.2.0 | MIT OR Apache-2.0 | https://github.com/jrmuizel/cff-parser
 - cfg-expr 0.15.8 | MIT OR Apache-2.0 | https://github.com/EmbarkStudios/cfg-expr
 - cfg-if 1.0.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/cfg-if
 - cfg_aliases 0.2.2 | MIT | https://github.com/katharostech/cfg_aliases
 - chacha20 0.10.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/stream-ciphers
 - chacha20poly1305 0.11.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/AEADs
 - chrono 0.4.45 | MIT OR Apache-2.0 | https://github.com/chronotope/chrono
+- cipher 0.4.4 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits
 - cipher 0.5.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits
 - clap 4.6.10 | MIT OR Apache-2.0 | https://github.com/clap-rs/clap
 - clap_builder 4.6.10 | MIT OR Apache-2.0 | https://github.com/clap-rs/clap
@@ -213,6 +219,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 - core-foundation-sys 0.8.7 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs
 - core-graphics 0.25.0 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs
 - core-graphics-types 0.2.0 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs
+- core_detect 1.0.0 | MIT OR Apache-2.0 | https://github.com/thomcc/core_detect
 - cpubits 0.1.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils
 - cpufeatures 0.2.17 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils
 - cpufeatures 0.3.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils
@@ -252,11 +259,14 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 - dtoa 1.0.11 | MIT OR Apache-2.0 | https://github.com/dtolnay/dtoa
 - dtoa-short 0.3.5 | MPL-2.0 | https://github.com/upsuper/dtoa-short
 - dunce 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 | https://gitlab.com/kornelski/dunce
+- ecb 0.1.2 | MIT | https://github.com/magic-akari/ecb
 - ecdsa 0.17.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/signatures
 - either 1.19.0 | MIT OR Apache-2.0 | https://github.com/rayon-rs/either
 - elliptic-curve 0.14.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/traits
+- encoding_rs 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | https://github.com/hsivonen/encoding_rs
 - equivalent 1.0.3 | Apache-2.0 OR MIT | https://github.com/indexmap-rs/equivalent
 - errno 0.3.15 | MIT OR Apache-2.0 | https://github.com/lambda-fairy/rust-errno
+- euclid 0.20.14 | MIT / Apache-2.0 | https://github.com/servo/euclid
 - euclid 0.22.14 | MIT OR Apache-2.0 | https://github.com/servo/euclid
 - fallible-iterator 0.3.0 | MIT/Apache-2.0 | https://github.com/sfackler/rust-fallible-iterator
 - fallible-streaming-iterator 0.1.9 | MIT/Apache-2.0 | https://github.com/sfackler/fallible-streaming-iterator
@@ -342,6 +352,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 - imagesize 0.15.0 | MIT | https://github.com/Roughsketch/imagesize
 - indexmap 2.14.2 | Apache-2.0 OR MIT | https://github.com/indexmap-rs/indexmap
 - indoc 2.0.8 | MIT OR Apache-2.0 | https://github.com/dtolnay/indoc
+- inout 0.1.4 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils
 - inout 0.2.6 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils
 - instability 0.3.14 | MIT | https://github.com/ratatui/instability
 - ipnet 2.12.3 | MIT OR Apache-2.0 | https://github.com/krisprice/ipnet
@@ -368,20 +379,24 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 - litrs 1.1.0 | MIT OR Apache-2.0 | https://github.com/LukasKalbertodt/litrs
 - lock_api 0.4.14 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot
 - log 0.4.35 | MIT OR Apache-2.0 | https://github.com/rust-lang/log
+- lopdf 0.42.0 | MIT | https://github.com/J-F-Liu/lopdf.git
 - lru 0.18.5 | MIT | https://github.com/jeromefroe/lru-rs.git
 - lru-slab 0.1.3 | MIT OR Apache-2.0 OR Zlib | https://github.com/Ralith/lru-slab
 - markup5ever 0.40.0 | MIT OR Apache-2.0 | https://github.com/servo/html5ever
 - matchit 0.8.4 | MIT AND BSD-3-Clause | https://github.com/ibraheemdev/matchit
+- md-5 0.10.6 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes
 - memchr 2.8.3 | Unlicense OR MIT | https://github.com/BurntSushi/memchr
 - memoffset 0.9.1 | MIT | https://github.com/Gilnaa/memoffset
 - mime 0.3.18 | MIT OR Apache-2.0 | https://github.com/hyperium/mime
 - miniz_oxide 0.8.9 | MIT OR Zlib OR Apache-2.0 | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
 - miniz_oxide 0.9.1 | MIT OR Zlib OR Apache-2.0 | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
 - mio 1.2.5 | MIT | https://github.com/tokio-rs/mio
+- multiversion_no_op 1.0.0 | Apache-2.0 OR MIT | https://github.com/hsivonen/multiversion_no_op
 - ndk 0.9.0 | MIT OR Apache-2.0 | https://github.com/rust-mobile/ndk
 - ndk-context 0.1.1 | MIT OR Apache-2.0 | https://github.com/rust-windowing/android-ndk-rs
 - ndk-sys 0.6.0+11769913 | MIT OR Apache-2.0 | https://github.com/rust-mobile/ndk
 - new_debug_unreachable 1.0.6 | MIT | https://github.com/mbrubeck/rust-debug-unreachable
+- nom 8.0.0 | MIT | https://github.com/rust-bakery/nom
 - num-conv 0.2.2 | MIT OR Apache-2.0 | https://github.com/jhpratt/num-conv
 - num-traits 0.2.19 | MIT OR Apache-2.0 | https://github.com/rust-num/num-traits
 - num_enum 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 | https://github.com/illicitonion/num_enum
@@ -416,6 +431,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 - parking_lot 0.12.5 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot
 - parking_lot_core 0.9.12 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot
 - password-hash 0.6.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits
+- pdf-extract 0.12.1 | MIT | https://github.com/jrmuizel/pdf-extract
 - pem-rfc7468 1.0.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats
 - percent-encoding 2.3.2 | MIT OR Apache-2.0 | https://github.com/servo/rust-url/
 - phc 0.6.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats
@@ -432,7 +448,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 - png 0.18.1 | MIT OR Apache-2.0 | https://github.com/image-rs/image-png
 - poly1305 0.9.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/universal-hashes
 - polycool 0.4.0 | MIT OR Apache-2.0 | https://github.com/linebender/kurbo
+- pom 1.1.0 | MIT | https://github.com/J-F-Liu/pom.git
 - portable-atomic 1.15.0 | Apache-2.0 OR MIT | https://github.com/taiki-e/portable-atomic
+- postscript 0.14.1 | Apache-2.0 OR MIT | https://github.com/bodoni/postscript
 - potential_utf 0.1.6 | Unicode-3.0 | https://github.com/unicode-org/icu4x
 - powerfmt 0.2.1 | MIT OR Apache-2.0 | https://github.com/jhpratt/powerfmt
 - ppv-lite86 0.2.21 | MIT OR Apache-2.0 | https://github.com/cryptocorrosion/cryptocorrosion
@@ -458,6 +476,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 - rand_core 0.9.5 | MIT OR Apache-2.0 | https://github.com/rust-random/rand
 - rand_core 0.10.1 | MIT OR Apache-2.0 | https://github.com/rust-random/rand_core
 - rand_pcg 0.10.3 | MIT OR Apache-2.0 | https://github.com/rust-random/rngs
+- rangemap 1.10.0 | MIT OR Apache-2.0 | https://github.com/jeffparsons/rangemap
 - ratatui 0.30.2 | MIT | https://github.com/ratatui/ratatui
 - ratatui-core 0.1.2 | MIT | https://github.com/ratatui/ratatui
 - ratatui-crossterm 0.1.2 | MIT | https://github.com/ratatui/ratatui
@@ -466,6 +485,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 - read-fonts 0.47.0 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations
 - redox_syscall 0.5.18 | MIT | https://gitlab.redox-os.org/redox-os/syscall
 - redox_users 0.5.3 | MIT | https://gitlab.redox-os.org/redox-os/users
+- regex-lite 0.1.9 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex
 - reqwest 0.12.28 | MIT OR Apache-2.0 | https://github.com/seanmonstar/reqwest
 - resvg 0.51.0 | Apache-2.0 OR MIT | https://github.com/linebender/resvg
 - rfc6979 0.6.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/signatures
@@ -506,6 +526,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 - signal-hook-registry 1.4.8 | MIT OR Apache-2.0 | https://github.com/vorner/signal-hook
 - signature 3.0.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/traits
 - simd-adler32 0.3.10 | MIT | https://github.com/mcountryman/simd-adler32
+- simdutf8 0.1.5 | MIT OR Apache-2.0 | https://github.com/rusticstuff/simdutf8
 - simplecss 0.2.2 | Apache-2.0 OR MIT | https://github.com/linebender/simplecss
 - siphasher 1.0.4 | MIT OR Apache-2.0 | https://github.com/jedisct1/rust-siphash
 - skrifa 0.50.0 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations
@@ -522,6 +543,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 - strict-num 0.1.1 | MIT | https://github.com/RazrFalcon/strict-num
 - string_cache 0.11.0 | MIT OR Apache-2.0 | https://github.com/servo/string-cache
 - string_cache_codegen 0.11.2 | MIT OR Apache-2.0 | https://github.com/servo/string-cache
+- stringprep 0.1.5 | MIT OR Apache-2.0 | https://github.com/sfackler/rust-stringprep
 - strsim 0.11.1 | MIT | https://github.com/rapidfuzz/strsim-rs
 - strum 0.28.0 | MIT | https://github.com/Peternator7/strum
 - strum_macros 0.28.0 | MIT | https://github.com/Peternator7/strum
@@ -571,10 +593,14 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 - tracing-attributes 0.1.31 | MIT | https://github.com/tokio-rs/tracing
 - tracing-core 0.1.36 | MIT | https://github.com/tokio-rs/tracing
 - try-lock 0.2.5 | MIT | https://github.com/seanmonstar/try-lock
+- ttf-parser 0.25.1 | MIT OR Apache-2.0 | https://github.com/harfbuzz/ttf-parser
 - tungstenite 0.29.0 | MIT OR Apache-2.0 | https://github.com/snapview/tungstenite-rs
+- type1-encoding-parser 0.1.1 | MIT | https://github.com/jrmuizel/type1-encoding-parser
 - typenum 1.20.1 | MIT OR Apache-2.0 | https://github.com/paholg/typenum
 - unicode-bidi 0.3.18 | MIT OR Apache-2.0 | https://github.com/servo/unicode-bidi
 - unicode-ident 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident
+- unicode-normalization 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/unicode-rs/unicode-normalization
+- unicode-properties 0.1.5 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/unicode-rs/unicode-properties
 - unicode-script 0.5.9 | MIT OR Apache-2.0 | https://github.com/unicode-rs/unicode-script
 - unicode-segmentation 1.13.3 | MIT OR Apache-2.0 | https://github.com/unicode-rs/unicode-segmentation
 - unicode-truncate 2.0.1 | MIT OR Apache-2.0 | https://github.com/Aetf/unicode-truncate
@@ -610,6 +636,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 - webview2-com 0.39.1 | MIT | https://github.com/wravery/webview2-rs
 - webview2-com-macros 0.8.1 | MIT | https://github.com/wravery/webview2-rs
 - webview2-com-sys 0.39.1 | MIT | https://github.com/wravery/webview2-rs
+- weezl 0.1.12 | MIT OR Apache-2.0 | https://github.com/image-rs/weezl
 - winapi 0.3.9 | MIT/Apache-2.0 | https://github.com/retep998/winapi-rs
 - winapi-i686-pc-windows-gnu 0.4.0 | MIT/Apache-2.0 | https://github.com/retep998/winapi-rs
 - winapi-util 0.1.11 | Unlicense OR MIT | https://github.com/BurntSushi/winapi-util
@@ -648,6 +675,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 - windows_x86_64_msvc 0.52.6 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
 - winnow 0.5.40 | MIT | https://github.com/winnow-rs/winnow
 - winnow 1.0.5 | MIT | https://github.com/winnow-rs/winnow
+- winresource 0.1.34 | MIT | https://github.com/BenjaminRi/winresource
 - wit-bindgen 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/wit-bindgen
 - wnaf 0.14.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/elliptic-curves
 - writeable 0.6.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x

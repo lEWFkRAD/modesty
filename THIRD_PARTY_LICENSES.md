@@ -7,7 +7,7 @@ font license files.
 
 ## Summary
 
-- **Total workspace packages:** 531 (13 first-party workspace crates + **518 external crates**)
+- **Total workspace packages:** 560 (14 first-party workspace crates + **546 external crates**)
 - **MPL-2.0 crates:** 5 unmodified crates (`cssparser`, `cssparser-macros`, `dtoa-short`, `option-ext`, `selectors`)
 - **Multi-license elections:** `r-efi` (`MIT` or `Apache-2.0`), `ryu` (`Apache-2.0`)
 - **Additional permissive licenses:** `Apache-2.0 WITH LLVM-exception`, `CDLA-Permissive-2.0`, `Unicode-3.0`, `Zlib`, `ISC`, `BSD-2-Clause`, `BSD-3-Clause`, `0BSD`, `CC0-1.0`, `MIT-0`, `Unlicense`
@@ -142,528 +142,556 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
-## 3. Complete External Rust Crate Inventory (518 Crates)
+## 3. Complete External Rust Crate Inventory (546 Crates)
 
 | # | Crate | Version | SPDX License / Election | Repository |
 | --- | --- | --- | --- | --- |
 | 1 | `adler2` | `2.0.1` | `0BSD OR MIT OR Apache-2.0` | https://github.com/oyvindln/adler2 |
-| 2 | `aead` | `0.6.1` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/traits |
-| 3 | `allocator-api2` | `0.2.22` | `MIT OR Apache-2.0` | https://github.com/zakarumych/allocator-api2 |
-| 4 | `android_system_properties` | `0.1.6` | `MIT OR Apache-2.0` | https://github.com/nical/android_system_properties |
-| 5 | `anstream` | `1.0.0` | `MIT OR Apache-2.0` | https://github.com/rust-cli/anstyle.git |
-| 6 | `anstyle` | `1.0.14` | `MIT OR Apache-2.0` | https://github.com/rust-cli/anstyle.git |
-| 7 | `anstyle-parse` | `1.0.0` | `MIT OR Apache-2.0` | https://github.com/rust-cli/anstyle.git |
-| 8 | `anstyle-query` | `1.1.5` | `MIT OR Apache-2.0` | https://github.com/rust-cli/anstyle.git |
-| 9 | `anstyle-wincon` | `3.0.11` | `MIT OR Apache-2.0` | https://github.com/rust-cli/anstyle.git |
-| 10 | `anyhow` | `1.0.105` | `MIT OR Apache-2.0` | https://github.com/dtolnay/anyhow |
-| 11 | `approx` | `0.5.1` | `Apache-2.0` | https://github.com/brendanzab/approx |
-| 12 | `argon2` | `0.6.0` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/password-hashes |
-| 13 | `arrayref` | `0.3.9` | `BSD-2-Clause` | https://github.com/droundy/arrayref |
-| 14 | `arrayvec` | `0.7.9` | `MIT OR Apache-2.0` | https://github.com/bluss/arrayvec |
-| 15 | `atk` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
-| 16 | `atk-sys` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
-| 17 | `atomic-waker` | `1.1.2` | `Apache-2.0 OR MIT` | https://github.com/smol-rs/atomic-waker |
-| 18 | `autocfg` | `1.5.1` | `Apache-2.0 OR MIT` | https://github.com/cuviper/autocfg |
-| 19 | `axum` | `0.8.9` | `MIT` | https://github.com/tokio-rs/axum |
-| 20 | `axum-core` | `0.5.6` | `MIT` | https://github.com/tokio-rs/axum |
-| 21 | `base16ct` | `1.0.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
-| 22 | `base64` | `0.22.1` | `MIT OR Apache-2.0` | https://github.com/marshallpierce/rust-base64 |
-| 23 | `base64` | `0.23.1` | `MIT OR Apache-2.0` | https://github.com/marshallpierce/rust-base64 |
-| 24 | `base64ct` | `1.8.3` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
-| 25 | `bit-set` | `0.11.1` | `Apache-2.0 OR MIT` | https://github.com/contain-rs/bit-vec |
-| 26 | `bit-vec` | `0.10.2` | `Apache-2.0 OR MIT` | https://github.com/contain-rs/bit-vec |
-| 27 | `bitflags` | `1.3.2` | `MIT/Apache-2.0` | https://github.com/bitflags/bitflags |
-| 28 | `bitflags` | `2.13.2` | `MIT OR Apache-2.0` | https://github.com/bitflags/bitflags |
-| 29 | `blake2` | `0.11.0` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/hashes |
-| 30 | `block-buffer` | `0.10.4` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/utils |
-| 31 | `block-buffer` | `0.12.2` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/utils |
-| 32 | `block2` | `0.6.2` | `MIT` | https://github.com/madsmtm/objc2 |
-| 33 | `bumpalo` | `3.20.4` | `MIT OR Apache-2.0` | https://github.com/fitzgen/bumpalo |
-| 34 | `by_address` | `1.2.1` | `MIT OR Apache-2.0` | https://github.com/mbrubeck/by_address |
-| 35 | `bytemuck` | `1.25.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/Lokathor/bytemuck |
-| 36 | `bytemuck_derive` | `1.12.1` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/Lokathor/bytemuck |
-| 37 | `bytes` | `1.12.2` | `MIT` | https://github.com/tokio-rs/bytes |
-| 38 | `cairo-rs` | `0.18.5` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
-| 39 | `cairo-sys-rs` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
-| 40 | `castaway` | `0.2.4` | `MIT` | https://github.com/sagebind/castaway |
-| 41 | `cc` | `1.12.0` | `MIT OR Apache-2.0` | https://github.com/rust-lang/cc-rs |
-| 42 | `cesu8` | `1.1.0` | `Apache-2.0/MIT` | https://github.com/emk/cesu8-rs |
-| 43 | `cfg-expr` | `0.15.8` | `MIT OR Apache-2.0` | https://github.com/EmbarkStudios/cfg-expr |
-| 44 | `cfg-if` | `1.0.5` | `MIT OR Apache-2.0` | https://github.com/rust-lang/cfg-if |
-| 45 | `cfg_aliases` | `0.2.2` | `MIT` | https://github.com/katharostech/cfg_aliases |
-| 46 | `chacha20` | `0.10.2` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/stream-ciphers |
-| 47 | `chacha20poly1305` | `0.11.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/AEADs |
-| 48 | `chrono` | `0.4.45` | `MIT OR Apache-2.0` | https://github.com/chronotope/chrono |
-| 49 | `cipher` | `0.5.2` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/traits |
-| 50 | `clap` | `4.6.10` | `MIT OR Apache-2.0` | https://github.com/clap-rs/clap |
-| 51 | `clap_builder` | `4.6.10` | `MIT OR Apache-2.0` | https://github.com/clap-rs/clap |
-| 52 | `clap_derive` | `4.6.9` | `MIT OR Apache-2.0` | https://github.com/clap-rs/clap |
-| 53 | `clap_lex` | `1.1.2` | `MIT OR Apache-2.0` | https://github.com/clap-rs/clap |
-| 54 | `cmov` | `0.5.4` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/utils |
-| 55 | `colorchoice` | `1.0.5` | `MIT OR Apache-2.0` | https://github.com/rust-cli/anstyle.git |
-| 56 | `combine` | `4.6.9` | `MIT` | https://github.com/Marwes/combine |
-| 57 | `compact_str` | `0.9.1` | `MIT` | https://github.com/ParkMyCar/compact_str |
-| 58 | `const-oid` | `0.10.3` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
-| 59 | `convert_case` | `0.10.0` | `MIT` | https://github.com/rutrum/convert-case |
-| 60 | `cookie` | `0.18.4` | `MIT OR Apache-2.0` | https://github.com/SergioBenitez/cookie-rs |
-| 61 | `core-foundation` | `0.10.1` | `MIT OR Apache-2.0` | https://github.com/servo/core-foundation-rs |
-| 62 | `core-foundation-sys` | `0.8.7` | `MIT OR Apache-2.0` | https://github.com/servo/core-foundation-rs |
-| 63 | `core-graphics` | `0.25.0` | `MIT OR Apache-2.0` | https://github.com/servo/core-foundation-rs |
-| 64 | `core-graphics-types` | `0.2.0` | `MIT OR Apache-2.0` | https://github.com/servo/core-foundation-rs |
-| 65 | `cpubits` | `0.1.1` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/utils |
-| 66 | `cpufeatures` | `0.2.17` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/utils |
-| 67 | `cpufeatures` | `0.3.1` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/utils |
-| 68 | `crc32fast` | `1.5.6` | `MIT OR Apache-2.0` | https://github.com/srijs/rust-crc32fast |
-| 69 | `critical-section` | `1.2.0` | `MIT OR Apache-2.0` | https://github.com/rust-embedded/critical-section |
-| 70 | `crossbeam-channel` | `0.5.17` | `MIT OR Apache-2.0` | https://github.com/crossbeam-rs/crossbeam |
-| 71 | `crossbeam-utils` | `0.8.23` | `MIT OR Apache-2.0` | https://github.com/crossbeam-rs/crossbeam |
-| 72 | `crossterm` | `0.29.0` | `MIT` | https://github.com/crossterm-rs/crossterm |
-| 73 | `crossterm_winapi` | `0.9.1` | `MIT` | https://github.com/crossterm-rs/crossterm-winapi |
-| 74 | `crypto-bigint` | `0.7.12` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/crypto-bigint |
-| 75 | `crypto-common` | `0.1.7` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/traits |
-| 76 | `crypto-common` | `0.2.2` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/traits |
-| 77 | `cssparser` | `0.38.0` | `MPL-2.0` | https://github.com/servo/rust-cssparser |
-| 78 | `cssparser-macros` | `0.7.1` | `MPL-2.0` | https://github.com/servo/rust-cssparser |
-| 79 | `ctutils` | `0.4.9` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/utils |
-| 80 | `darling` | `0.24.1` | `MIT` | https://github.com/TedDriggs/darling |
-| 81 | `darling_core` | `0.24.1` | `MIT` | https://github.com/TedDriggs/darling |
-| 82 | `darling_macro` | `0.24.1` | `MIT` | https://github.com/TedDriggs/darling |
-| 83 | `data-encoding` | `2.11.1` | `MIT` | https://github.com/ia0/data-encoding |
-| 84 | `data-url` | `0.3.2` | `MIT OR Apache-2.0` | https://github.com/servo/rust-url |
-| 85 | `dbus` | `0.9.12` | `Apache-2.0/MIT` | https://github.com/diwic/dbus-rs |
-| 86 | `der` | `0.8.3` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
-| 87 | `deranged` | `0.5.9` | `MIT OR Apache-2.0` | https://github.com/jhpratt/deranged |
-| 88 | `derive_more` | `2.1.1` | `MIT` | https://github.com/JelteF/derive_more |
-| 89 | `derive_more-impl` | `2.1.1` | `MIT` | https://github.com/JelteF/derive_more |
-| 90 | `digest` | `0.10.7` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/traits |
-| 91 | `digest` | `0.11.3` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/traits |
-| 92 | `dirs` | `7.0.0` | `MIT OR Apache-2.0` | https://codeberg.org/dirs/dirs-rs |
-| 93 | `dirs-sys` | `0.5.0` | `MIT OR Apache-2.0` | https://github.com/dirs-dev/dirs-sys-rs |
-| 94 | `dispatch2` | `0.3.1` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
-| 95 | `displaydoc` | `0.2.7` | `MIT OR Apache-2.0` | https://github.com/yaahc/displaydoc |
-| 96 | `dlopen2` | `0.8.2` | `MIT` | https://github.com/OpenByteDev/dlopen2 |
-| 97 | `dlopen2_derive` | `0.4.3` | `MIT` | https://github.com/OpenByteDev/dlopen2 |
-| 98 | `document-features` | `0.2.12` | `MIT OR Apache-2.0` | https://github.com/slint-ui/document-features |
-| 99 | `dom_query` | `0.29.0` | `MIT` | https://github.com/niklak/dom_query |
-| 100 | `dpi` | `0.1.2` | `Apache-2.0 AND MIT` | https://github.com/rust-windowing/winit |
-| 101 | `dtoa` | `1.0.11` | `MIT OR Apache-2.0` | https://github.com/dtolnay/dtoa |
-| 102 | `dtoa-short` | `0.3.5` | `MPL-2.0` | https://github.com/upsuper/dtoa-short |
-| 103 | `dunce` | `1.0.5` | `CC0-1.0 OR MIT-0 OR Apache-2.0` | https://gitlab.com/kornelski/dunce |
-| 104 | `ecdsa` | `0.17.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/signatures |
-| 105 | `either` | `1.19.0` | `MIT OR Apache-2.0` | https://github.com/rayon-rs/either |
-| 106 | `elliptic-curve` | `0.14.3` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/traits |
-| 107 | `equivalent` | `1.0.3` | `Apache-2.0 OR MIT` | https://github.com/indexmap-rs/equivalent |
-| 108 | `errno` | `0.3.15` | `MIT OR Apache-2.0` | https://github.com/lambda-fairy/rust-errno |
-| 109 | `euclid` | `0.22.14` | `MIT OR Apache-2.0` | https://github.com/servo/euclid |
-| 110 | `fallible-iterator` | `0.3.0` | `MIT/Apache-2.0` | https://github.com/sfackler/rust-fallible-iterator |
-| 111 | `fallible-streaming-iterator` | `0.1.9` | `MIT/Apache-2.0` | https://github.com/sfackler/fallible-streaming-iterator |
-| 112 | `fastrand` | `2.5.0` | `Apache-2.0 OR MIT` | https://github.com/smol-rs/fastrand |
-| 113 | `fdeflate` | `0.3.7` | `MIT OR Apache-2.0` | https://github.com/image-rs/fdeflate |
-| 114 | `fearless_simd` | `1.4.0` | `Apache-2.0 OR MIT` | https://github.com/linebender/fearless_simd |
-| 115 | `ff` | `0.14.0` | `MIT/Apache-2.0` | https://github.com/zkcrypto/ff |
-| 116 | `field-offset` | `0.3.6` | `MIT OR Apache-2.0` | https://github.com/Diggsey/rust-field-offset |
-| 117 | `filtra` | `0.1.1` | `Apache-2.0 OR MIT` | https://github.com/LaurenzV/filtra |
-| 118 | `filtra_core` | `0.1.1` | `Apache-2.0 OR MIT` | https://github.com/LaurenzV/filtra |
-| 119 | `filtra_kernels` | `0.1.1` | `Apache-2.0 OR MIT` | https://github.com/LaurenzV/filtra |
-| 120 | `filtra_types` | `0.1.1` | `Apache-2.0 OR MIT` | https://github.com/LaurenzV/filtra |
-| 121 | `find-msvc-tools` | `0.1.16` | `MIT OR Apache-2.0` | https://github.com/rust-lang/cc-rs |
-| 122 | `flate2` | `1.1.11` | `MIT OR Apache-2.0` | https://github.com/rust-lang/flate2-rs |
-| 123 | `float-cmp` | `0.9.0` | `MIT` | https://github.com/mikedilger/float-cmp |
-| 124 | `fnv` | `1.0.7` | `Apache-2.0 / MIT` | https://github.com/servo/rust-fnv |
-| 125 | `foldhash` | `0.2.0` | `Zlib` | https://github.com/orlp/foldhash |
-| 126 | `font-types` | `0.12.7` | `MIT OR Apache-2.0` | https://github.com/googlefonts/fontations |
-| 127 | `fontconfig-parser` | `0.5.9` | `MIT` | https://github.com/Riey/fontconfig-parser |
-| 128 | `fontdb` | `0.24.0` | `MIT` | https://github.com/RazrFalcon/fontdb |
-| 129 | `foreign-types` | `0.5.0` | `MIT/Apache-2.0` | https://github.com/sfackler/foreign-types |
-| 130 | `foreign-types-macros` | `0.2.4` | `MIT/Apache-2.0` | https://github.com/sfackler/foreign-types |
-| 131 | `foreign-types-shared` | `0.3.1` | `MIT/Apache-2.0` | https://github.com/sfackler/foreign-types |
-| 132 | `form_urlencoded` | `1.2.3` | `MIT OR Apache-2.0` | https://github.com/servo/rust-url |
-| 133 | `futures-channel` | `0.3.34` | `MIT OR Apache-2.0` | https://github.com/rust-lang/futures-rs |
-| 134 | `futures-core` | `0.3.34` | `MIT OR Apache-2.0` | https://github.com/rust-lang/futures-rs |
-| 135 | `futures-executor` | `0.3.34` | `MIT OR Apache-2.0` | https://github.com/rust-lang/futures-rs |
-| 136 | `futures-io` | `0.3.34` | `MIT OR Apache-2.0` | https://github.com/rust-lang/futures-rs |
-| 137 | `futures-macro` | `0.3.34` | `MIT OR Apache-2.0` | https://github.com/rust-lang/futures-rs |
-| 138 | `futures-sink` | `0.3.34` | `MIT OR Apache-2.0` | https://github.com/rust-lang/futures-rs |
-| 139 | `futures-task` | `0.3.34` | `MIT OR Apache-2.0` | https://github.com/rust-lang/futures-rs |
-| 140 | `futures-util` | `0.3.34` | `MIT OR Apache-2.0` | https://github.com/rust-lang/futures-rs |
-| 141 | `gdk` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
-| 142 | `gdk-pixbuf` | `0.18.5` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
-| 143 | `gdk-pixbuf-sys` | `0.18.0` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
-| 144 | `gdk-sys` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
-| 145 | `gdkwayland-sys` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
-| 146 | `gdkx11` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
-| 147 | `gdkx11-sys` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
-| 148 | `generic-array` | `0.14.7` | `MIT` | https://github.com/fizyk20/generic-array.git |
-| 149 | `getrandom` | `0.2.17` | `MIT OR Apache-2.0` | https://github.com/rust-random/getrandom |
-| 150 | `getrandom` | `0.3.4` | `MIT OR Apache-2.0` | https://github.com/rust-random/getrandom |
-| 151 | `getrandom` | `0.4.3` | `MIT OR Apache-2.0` | https://github.com/rust-random/getrandom |
-| 152 | `gio` | `0.18.4` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
-| 153 | `gio-sys` | `0.18.1` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
-| 154 | `glib` | `0.18.5` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
-| 155 | `glib-macros` | `0.18.5` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
-| 156 | `glib-sys` | `0.18.1` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
-| 157 | `gobject-sys` | `0.18.0` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
-| 158 | `group` | `0.14.0` | `MIT/Apache-2.0` | https://github.com/zkcrypto/group |
-| 159 | `gtk` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
-| 160 | `gtk-sys` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
-| 161 | `gtk3-macros` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
-| 162 | `h2` | `0.4.21` | `MIT` | https://github.com/hyperium/h2 |
-| 163 | `harfrust` | `0.16.2` | `MIT` | https://github.com/harfbuzz/harfrust |
-| 164 | `hashbrown` | `0.17.2` | `MIT OR Apache-2.0` | https://github.com/rust-lang/hashbrown |
-| 165 | `hashlink` | `0.12.2` | `MIT OR Apache-2.0` | https://github.com/djc/hashlink |
-| 166 | `heck` | `0.4.1` | `MIT OR Apache-2.0` | https://github.com/withoutboats/heck |
-| 167 | `heck` | `0.5.0` | `MIT OR Apache-2.0` | https://github.com/withoutboats/heck |
-| 168 | `hmac` | `0.13.0` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/MACs |
-| 169 | `html5ever` | `0.40.1` | `MIT OR Apache-2.0` | https://github.com/servo/html5ever |
-| 170 | `http` | `1.5.0` | `MIT OR Apache-2.0` | https://github.com/hyperium/http |
-| 171 | `http-body` | `1.1.0` | `MIT` | https://github.com/hyperium/http-body |
-| 172 | `http-body-util` | `0.1.5` | `MIT` | https://github.com/hyperium/http-body |
-| 173 | `httparse` | `1.10.1` | `MIT OR Apache-2.0` | https://github.com/seanmonstar/httparse |
-| 174 | `httpdate` | `1.0.3` | `MIT OR Apache-2.0` | https://github.com/pyfisch/httpdate |
-| 175 | `hybrid-array` | `0.4.15` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/hybrid-array |
-| 176 | `hyper` | `1.13.0` | `MIT` | https://github.com/hyperium/hyper |
-| 177 | `hyper-rustls` | `0.27.10` | `Apache-2.0 OR ISC OR MIT` | https://github.com/rustls/hyper-rustls |
-| 178 | `hyper-util` | `0.1.21` | `MIT` | https://github.com/hyperium/hyper-util |
-| 179 | `iana-time-zone` | `0.1.65` | `MIT OR Apache-2.0` | https://github.com/strawlab/iana-time-zone |
-| 180 | `iana-time-zone-haiku` | `0.1.2` | `MIT OR Apache-2.0` | https://github.com/strawlab/iana-time-zone |
-| 181 | `icu_collections` | `2.4.0` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
-| 182 | `icu_locale_core` | `2.4.0` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
-| 183 | `icu_normalizer` | `2.4.0` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
-| 184 | `icu_normalizer_data` | `2.4.0` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
-| 185 | `icu_properties` | `2.4.0` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
-| 186 | `icu_properties_data` | `2.4.0` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
-| 187 | `icu_provider` | `2.4.0` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
-| 188 | `ident_case` | `1.0.1` | `MIT/Apache-2.0` | https://github.com/TedDriggs/ident_case |
-| 189 | `idna` | `1.1.0` | `MIT OR Apache-2.0` | https://github.com/servo/rust-url/ |
-| 190 | `idna_adapter` | `1.2.2` | `Apache-2.0 OR MIT` | https://github.com/hsivonen/idna_adapter |
-| 191 | `imagesize` | `0.15.0` | `MIT` | https://github.com/Roughsketch/imagesize |
-| 192 | `indexmap` | `2.14.2` | `Apache-2.0 OR MIT` | https://github.com/indexmap-rs/indexmap |
-| 193 | `indoc` | `2.0.8` | `MIT OR Apache-2.0` | https://github.com/dtolnay/indoc |
-| 194 | `inout` | `0.2.6` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/utils |
-| 195 | `instability` | `0.3.14` | `MIT` | https://github.com/ratatui/instability |
-| 196 | `ipnet` | `2.12.3` | `MIT OR Apache-2.0` | https://github.com/krisprice/ipnet |
-| 197 | `is_terminal_polyfill` | `1.70.2` | `MIT OR Apache-2.0` | https://github.com/polyfill-rs/is_terminal_polyfill |
-| 198 | `itertools` | `0.14.0` | `MIT OR Apache-2.0` | https://github.com/rust-itertools/itertools |
-| 199 | `itoa` | `1.0.19` | `MIT OR Apache-2.0` | https://github.com/dtolnay/itoa |
-| 200 | `javascriptcore-rs` | `1.1.2` | `MIT` | https://github.com/tauri-apps/javascriptcore-rs |
-| 201 | `javascriptcore-rs-sys` | `1.1.1` | `MIT` | https://github.com/tauri-apps/javascriptcore-rs |
-| 202 | `jni` | `0.21.1` | `MIT/Apache-2.0` | https://github.com/jni-rs/jni-rs |
-| 203 | `jni-sys` | `0.3.1` | `MIT OR Apache-2.0` | https://github.com/jni-rs/jni-sys |
-| 204 | `jni-sys` | `0.4.1` | `MIT OR Apache-2.0` | https://github.com/jni-rs/jni-sys |
-| 205 | `jni-sys-macros` | `0.4.1` | `MIT OR Apache-2.0` | https://github.com/jni-rs/jni-sys |
-| 206 | `js-sys` | `0.3.107` | `MIT OR Apache-2.0` | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys |
-| 207 | `kasuari` | `0.4.13` | `MIT OR Apache-2.0` | https://github.com/ratatui/kasuari |
-| 208 | `kurbo` | `0.13.2` | `Apache-2.0 OR MIT` | https://github.com/linebender/kurbo |
-| 209 | `libc` | `0.2.191` | `MIT OR Apache-2.0` | https://github.com/rust-lang/libc |
-| 210 | `libdbus-sys` | `0.2.7` | `Apache-2.0/MIT` | https://github.com/diwic/dbus-rs |
-| 211 | `libm` | `0.2.16` | `MIT` | https://github.com/rust-lang/compiler-builtins |
-| 212 | `libredox` | `0.1.25` | `MIT` | https://gitlab.redox-os.org/redox-os/libredox.git |
-| 213 | `libsqlite3-sys` | `0.40.0` | `MIT` | https://github.com/rusqlite/rusqlite |
-| 214 | `line-clipping` | `0.3.8` | `MIT OR Apache-2.0` | https://github.com/ratatui/line-clipping |
-| 215 | `linux-raw-sys` | `0.12.1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | https://github.com/sunfishcode/linux-raw-sys |
-| 216 | `litemap` | `0.8.3` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
-| 217 | `litrs` | `1.1.0` | `MIT OR Apache-2.0` | https://github.com/LukasKalbertodt/litrs |
-| 218 | `lock_api` | `0.4.14` | `MIT OR Apache-2.0` | https://github.com/Amanieu/parking_lot |
-| 219 | `log` | `0.4.35` | `MIT OR Apache-2.0` | https://github.com/rust-lang/log |
-| 220 | `lru` | `0.18.5` | `MIT` | https://github.com/jeromefroe/lru-rs.git |
-| 221 | `lru-slab` | `0.1.3` | `MIT OR Apache-2.0 OR Zlib` | https://github.com/Ralith/lru-slab |
-| 222 | `markup5ever` | `0.40.0` | `MIT OR Apache-2.0` | https://github.com/servo/html5ever |
-| 223 | `matchit` | `0.8.4` | `MIT AND BSD-3-Clause` | https://github.com/ibraheemdev/matchit |
-| 224 | `memchr` | `2.8.3` | `Unlicense OR MIT` | https://github.com/BurntSushi/memchr |
-| 225 | `memoffset` | `0.9.1` | `MIT` | https://github.com/Gilnaa/memoffset |
-| 226 | `mime` | `0.3.18` | `MIT OR Apache-2.0` | https://github.com/hyperium/mime |
-| 227 | `miniz_oxide` | `0.8.9` | `MIT OR Zlib OR Apache-2.0` | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide |
-| 228 | `miniz_oxide` | `0.9.1` | `MIT OR Zlib OR Apache-2.0` | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide |
-| 229 | `mio` | `1.2.5` | `MIT` | https://github.com/tokio-rs/mio |
-| 230 | `ndk` | `0.9.0` | `MIT OR Apache-2.0` | https://github.com/rust-mobile/ndk |
-| 231 | `ndk-context` | `0.1.1` | `MIT OR Apache-2.0` | https://github.com/rust-windowing/android-ndk-rs |
-| 232 | `ndk-sys` | `0.6.0+11769913` | `MIT OR Apache-2.0` | https://github.com/rust-mobile/ndk |
-| 233 | `new_debug_unreachable` | `1.0.6` | `MIT` | https://github.com/mbrubeck/rust-debug-unreachable |
-| 234 | `num-conv` | `0.2.2` | `MIT OR Apache-2.0` | https://github.com/jhpratt/num-conv |
-| 235 | `num-traits` | `0.2.19` | `MIT OR Apache-2.0` | https://github.com/rust-num/num-traits |
-| 236 | `num_enum` | `0.7.6` | `BSD-3-Clause OR MIT OR Apache-2.0` | https://github.com/illicitonion/num_enum |
-| 237 | `num_enum_derive` | `0.7.6` | `BSD-3-Clause OR MIT OR Apache-2.0` | https://github.com/illicitonion/num_enum |
-| 238 | `num_threads` | `0.1.8` | `MIT OR Apache-2.0` | https://github.com/jhpratt/num_threads |
-| 239 | `objc2` | `0.6.5` | `MIT` | https://github.com/madsmtm/objc2 |
-| 240 | `objc2-app-kit` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
-| 241 | `objc2-cloud-kit` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
-| 242 | `objc2-core-data` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
-| 243 | `objc2-core-foundation` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
-| 244 | `objc2-core-graphics` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
-| 245 | `objc2-core-image` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
-| 246 | `objc2-core-location` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
-| 247 | `objc2-core-text` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
-| 248 | `objc2-encode` | `4.1.0` | `MIT` | https://github.com/madsmtm/objc2 |
-| 249 | `objc2-exception-helper` | `0.1.1` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
-| 250 | `objc2-foundation` | `0.3.2` | `MIT` | https://github.com/madsmtm/objc2 |
-| 251 | `objc2-io-surface` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
-| 252 | `objc2-quartz-core` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
-| 253 | `objc2-ui-kit` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
-| 254 | `objc2-user-notifications` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
-| 255 | `objc2-web-kit` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
-| 256 | `once_cell` | `1.21.4` | `MIT OR Apache-2.0` | https://github.com/matklad/once_cell |
-| 257 | `once_cell_polyfill` | `1.70.2` | `MIT OR Apache-2.0` | https://github.com/polyfill-rs/once_cell_polyfill |
-| 258 | `option-ext` | `0.2.0` | `MPL-2.0` | https://github.com/soc/option-ext.git |
-| 259 | `p256` | `0.14.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/elliptic-curves |
-| 260 | `palette` | `0.7.7` | `MIT OR Apache-2.0` | https://github.com/Ogeon/palette |
-| 261 | `palette_derive` | `0.7.7` | `MIT OR Apache-2.0` | https://github.com/Ogeon/palette |
-| 262 | `palette_math` | `0.7.7` | `MIT OR Apache-2.0` | https://github.com/Ogeon/palette |
-| 263 | `pango` | `0.18.3` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
-| 264 | `pango-sys` | `0.18.0` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
-| 265 | `parking_lot` | `0.12.5` | `MIT OR Apache-2.0` | https://github.com/Amanieu/parking_lot |
-| 266 | `parking_lot_core` | `0.9.12` | `MIT OR Apache-2.0` | https://github.com/Amanieu/parking_lot |
-| 267 | `password-hash` | `0.6.1` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/traits |
-| 268 | `pem-rfc7468` | `1.0.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
-| 269 | `percent-encoding` | `2.3.2` | `MIT OR Apache-2.0` | https://github.com/servo/rust-url/ |
-| 270 | `phc` | `0.6.1` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
-| 271 | `phf` | `0.14.0` | `MIT` | https://github.com/rust-phf/rust-phf |
-| 272 | `phf_codegen` | `0.14.0` | `MIT` | https://github.com/rust-phf/rust-phf |
-| 273 | `phf_generator` | `0.14.0` | `MIT` | https://github.com/rust-phf/rust-phf |
-| 274 | `phf_macros` | `0.14.0` | `MIT` | https://github.com/rust-phf/rust-phf |
-| 275 | `phf_shared` | `0.14.0` | `MIT` | https://github.com/rust-phf/rust-phf |
-| 276 | `pico-args` | `0.5.0` | `MIT` | https://github.com/RazrFalcon/pico-args |
-| 277 | `pin-project-lite` | `0.2.18` | `Apache-2.0 OR MIT` | https://github.com/taiki-e/pin-project-lite |
-| 278 | `pkcs8` | `0.11.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
-| 279 | `pkg-config` | `0.3.34` | `MIT OR Apache-2.0` | https://github.com/rust-lang/pkg-config-rs |
-| 280 | `png` | `0.17.16` | `MIT OR Apache-2.0` | https://github.com/image-rs/image-png |
-| 281 | `png` | `0.18.1` | `MIT OR Apache-2.0` | https://github.com/image-rs/image-png |
-| 282 | `poly1305` | `0.9.1` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/universal-hashes |
-| 283 | `polycool` | `0.4.0` | `MIT OR Apache-2.0` | https://github.com/linebender/kurbo |
-| 284 | `portable-atomic` | `1.15.0` | `Apache-2.0 OR MIT` | https://github.com/taiki-e/portable-atomic |
-| 285 | `potential_utf` | `0.1.6` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
-| 286 | `powerfmt` | `0.2.1` | `MIT OR Apache-2.0` | https://github.com/jhpratt/powerfmt |
-| 287 | `ppv-lite86` | `0.2.21` | `MIT OR Apache-2.0` | https://github.com/cryptocorrosion/cryptocorrosion |
-| 288 | `precomputed-hash` | `0.1.1` | `MIT` | https://github.com/emilio/precomputed-hash |
-| 289 | `primefield` | `0.14.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/elliptic-curves |
-| 290 | `primeorder` | `0.14.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/elliptic-curves |
-| 291 | `proc-macro-crate` | `1.3.1` | `MIT OR Apache-2.0` | https://github.com/bkchr/proc-macro-crate |
-| 292 | `proc-macro-crate` | `2.0.2` | `MIT OR Apache-2.0` | https://github.com/bkchr/proc-macro-crate |
-| 293 | `proc-macro-crate` | `3.5.0` | `MIT OR Apache-2.0` | https://github.com/bkchr/proc-macro-crate |
-| 294 | `proc-macro-error` | `1.0.4` | `MIT OR Apache-2.0` | https://gitlab.com/CreepySkeleton/proc-macro-error |
-| 295 | `proc-macro-error-attr` | `1.0.4` | `MIT OR Apache-2.0` | https://gitlab.com/CreepySkeleton/proc-macro-error |
-| 296 | `proc-macro2` | `1.0.107` | `MIT OR Apache-2.0` | https://github.com/dtolnay/proc-macro2 |
-| 297 | `qrcode` | `0.15.0` | `MIT OR Apache-2.0` | https://github.com/kennytm/qrcode-rust |
-| 298 | `quinn` | `0.11.12` | `MIT OR Apache-2.0` | https://github.com/quinn-rs/quinn |
-| 299 | `quinn-proto` | `0.11.19` | `MIT OR Apache-2.0` | https://github.com/quinn-rs/quinn |
-| 300 | `quinn-udp` | `0.5.16` | `MIT OR Apache-2.0` | https://github.com/quinn-rs/quinn |
-| 301 | `quote` | `1.0.47` | `MIT OR Apache-2.0` | https://github.com/dtolnay/quote |
-| 302 | `r-efi` | `5.3.0` | `MIT OR Apache-2.0 (elected from MIT OR Apache-2.0 OR LGPL-2.1-or-later)` | https://github.com/r-efi/r-efi |
-| 303 | `r-efi` | `6.0.0` | `MIT OR Apache-2.0 (elected from MIT OR Apache-2.0 OR LGPL-2.1-or-later)` | https://github.com/r-efi/r-efi |
-| 304 | `rand` | `0.9.5` | `MIT OR Apache-2.0` | https://github.com/rust-random/rand |
-| 305 | `rand` | `0.10.4` | `MIT OR Apache-2.0` | https://github.com/rust-random/rand |
-| 306 | `rand_chacha` | `0.9.0` | `MIT OR Apache-2.0` | https://github.com/rust-random/rand |
-| 307 | `rand_core` | `0.9.5` | `MIT OR Apache-2.0` | https://github.com/rust-random/rand |
-| 308 | `rand_core` | `0.10.1` | `MIT OR Apache-2.0` | https://github.com/rust-random/rand_core |
-| 309 | `rand_pcg` | `0.10.3` | `MIT OR Apache-2.0` | https://github.com/rust-random/rngs |
-| 310 | `ratatui` | `0.30.2` | `MIT` | https://github.com/ratatui/ratatui |
-| 311 | `ratatui-core` | `0.1.2` | `MIT` | https://github.com/ratatui/ratatui |
-| 312 | `ratatui-crossterm` | `0.1.2` | `MIT` | https://github.com/ratatui/ratatui |
-| 313 | `ratatui-widgets` | `0.3.2` | `MIT` | https://github.com/ratatui/ratatui |
-| 314 | `raw-window-handle` | `0.6.2` | `MIT OR Apache-2.0 OR Zlib` | https://github.com/rust-windowing/raw-window-handle |
-| 315 | `read-fonts` | `0.47.0` | `MIT OR Apache-2.0` | https://github.com/googlefonts/fontations |
-| 316 | `redox_syscall` | `0.5.18` | `MIT` | https://gitlab.redox-os.org/redox-os/syscall |
-| 317 | `redox_users` | `0.5.3` | `MIT` | https://gitlab.redox-os.org/redox-os/users |
-| 318 | `reqwest` | `0.12.28` | `MIT OR Apache-2.0` | https://github.com/seanmonstar/reqwest |
-| 319 | `resvg` | `0.51.0` | `Apache-2.0 OR MIT` | https://github.com/linebender/resvg |
-| 320 | `rfc6979` | `0.6.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/signatures |
-| 321 | `rgb` | `0.8.53` | `MIT` | https://github.com/kornelski/rust-rgb |
-| 322 | `ring` | `0.17.14` | `Apache-2.0 AND ISC` | https://github.com/briansmith/ring |
-| 323 | `roxmltree` | `0.21.3` | `MIT OR Apache-2.0` | https://github.com/RazrFalcon/roxmltree |
-| 324 | `rsqlite-vfs` | `0.2.0` | `MIT` | https://github.com/Spxg/sqlite-wasm-rs |
-| 325 | `rusqlite` | `0.43.0` | `MIT` | https://github.com/rusqlite/rusqlite |
-| 326 | `rustc-hash` | `2.1.3` | `Apache-2.0 OR MIT` | https://github.com/rust-lang/rustc-hash |
-| 327 | `rustc_version` | `0.4.1` | `MIT OR Apache-2.0` | https://github.com/djc/rustc-version-rs |
-| 328 | `rustix` | `1.1.6` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | https://github.com/bytecodealliance/rustix |
-| 329 | `rustls` | `0.23.46` | `Apache-2.0 OR ISC OR MIT` | https://github.com/rustls/rustls |
-| 330 | `rustls-pki-types` | `1.16.0` | `MIT OR Apache-2.0` | https://github.com/rustls/pki-types |
-| 331 | `rustls-webpki` | `0.103.17` | `ISC` | https://github.com/rustls/webpki |
-| 332 | `rustversion` | `1.0.23` | `MIT OR Apache-2.0` | https://github.com/dtolnay/rustversion |
-| 333 | `ryu` | `1.0.23` | `Apache-2.0 (elected from Apache-2.0 OR BSL-1.0)` | https://github.com/dtolnay/ryu |
-| 334 | `same-file` | `1.0.6` | `Unlicense/MIT` | https://github.com/BurntSushi/same-file |
-| 335 | `scopeguard` | `1.2.0` | `MIT OR Apache-2.0` | https://github.com/bluss/scopeguard |
-| 336 | `sec1` | `0.8.1` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
-| 337 | `selectors` | `0.41.0` | `MPL-2.0` | https://github.com/servo/stylo |
-| 338 | `semver` | `1.0.28` | `MIT OR Apache-2.0` | https://github.com/dtolnay/semver |
-| 339 | `serde` | `1.0.229` | `MIT OR Apache-2.0` | https://github.com/serde-rs/serde |
-| 340 | `serde_core` | `1.0.229` | `MIT OR Apache-2.0` | https://github.com/serde-rs/serde |
-| 341 | `serde_derive` | `1.0.229` | `MIT OR Apache-2.0` | https://github.com/serde-rs/serde |
-| 342 | `serde_json` | `1.0.154` | `MIT OR Apache-2.0` | https://github.com/serde-rs/json |
-| 343 | `serde_path_to_error` | `0.1.20` | `MIT OR Apache-2.0` | https://github.com/dtolnay/path-to-error |
-| 344 | `serde_spanned` | `0.6.9` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
-| 345 | `serde_spanned` | `1.1.3` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
-| 346 | `serde_urlencoded` | `0.7.1` | `MIT/Apache-2.0` | https://github.com/nox/serde_urlencoded |
-| 347 | `serdect` | `0.4.3` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
-| 348 | `servo_arc` | `0.5.0` | `MIT OR Apache-2.0` | https://github.com/servo/stylo |
-| 349 | `sha1` | `0.10.7` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/hashes |
-| 350 | `sha2` | `0.10.9` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/hashes |
-| 351 | `sha2` | `0.11.3` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/hashes |
-| 352 | `shlex` | `2.0.1` | `MIT OR Apache-2.0` | https://github.com/comex/rust-shlex |
-| 353 | `signal-hook` | `0.3.18` | `Apache-2.0/MIT` | https://github.com/vorner/signal-hook |
-| 354 | `signal-hook-mio` | `0.2.5` | `MIT OR Apache-2.0` | https://github.com/vorner/signal-hook |
-| 355 | `signal-hook-registry` | `1.4.8` | `MIT OR Apache-2.0` | https://github.com/vorner/signal-hook |
-| 356 | `signature` | `3.0.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/traits |
-| 357 | `simd-adler32` | `0.3.10` | `MIT` | https://github.com/mcountryman/simd-adler32 |
-| 358 | `simplecss` | `0.2.2` | `Apache-2.0 OR MIT` | https://github.com/linebender/simplecss |
-| 359 | `siphasher` | `1.0.4` | `MIT OR Apache-2.0` | https://github.com/jedisct1/rust-siphash |
-| 360 | `skrifa` | `0.50.0` | `MIT OR Apache-2.0` | https://github.com/googlefonts/fontations |
-| 361 | `slab` | `0.4.12` | `MIT` | https://github.com/tokio-rs/slab |
-| 362 | `slotmap` | `1.1.1` | `Zlib` | https://github.com/orlp/slotmap |
-| 363 | `smallvec` | `1.16.6` | `MIT OR Apache-2.0` | https://github.com/smallvec/smallvec |
-| 364 | `socket2` | `0.6.5` | `MIT OR Apache-2.0` | https://github.com/rust-lang/socket2 |
-| 365 | `soup3` | `0.5.0` | `MIT` | https://gitlab.gnome.org/World/Rust/soup3-rs |
-| 366 | `soup3-sys` | `0.5.0` | `MIT` | https://gitlab.gnome.org/World/Rust/soup3-rs |
-| 367 | `spki` | `0.8.1` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
-| 368 | `sqlite-wasm-rs` | `0.6.3` | `MIT` | https://github.com/Spxg/sqlite-wasm-rs |
-| 369 | `stable_deref_trait` | `1.2.1` | `MIT OR Apache-2.0` | https://github.com/storyyeller/stable_deref_trait |
-| 370 | `static_assertions` | `1.1.0` | `MIT OR Apache-2.0` | https://github.com/nvzqz/static-assertions-rs |
-| 371 | `strict-num` | `0.1.1` | `MIT` | https://github.com/RazrFalcon/strict-num |
-| 372 | `string_cache` | `0.11.0` | `MIT OR Apache-2.0` | https://github.com/servo/string-cache |
-| 373 | `string_cache_codegen` | `0.11.2` | `MIT OR Apache-2.0` | https://github.com/servo/string-cache |
-| 374 | `strsim` | `0.11.1` | `MIT` | https://github.com/rapidfuzz/strsim-rs |
-| 375 | `strum` | `0.28.0` | `MIT` | https://github.com/Peternator7/strum |
-| 376 | `strum_macros` | `0.28.0` | `MIT` | https://github.com/Peternator7/strum |
-| 377 | `subtle` | `2.6.1` | `BSD-3-Clause` | https://github.com/dalek-cryptography/subtle |
-| 378 | `svgtypes` | `0.16.2` | `Apache-2.0 OR MIT` | https://github.com/linebender/svgtypes |
-| 379 | `syn` | `1.0.109` | `MIT OR Apache-2.0` | https://github.com/dtolnay/syn |
-| 380 | `syn` | `2.0.119` | `MIT OR Apache-2.0` | https://github.com/dtolnay/syn |
-| 381 | `syn` | `3.0.10` | `MIT OR Apache-2.0` | https://github.com/dtolnay/syn |
-| 382 | `sync_wrapper` | `1.0.2` | `Apache-2.0` | https://github.com/Actyx/sync_wrapper |
-| 383 | `synstructure` | `0.14.0` | `MIT` | https://github.com/mystor/synstructure |
-| 384 | `system-deps` | `6.2.2` | `MIT OR Apache-2.0` | https://github.com/gdesmott/system-deps |
-| 385 | `tao` | `0.37.3` | `Apache-2.0` | https://github.com/tauri-apps/tao |
-| 386 | `tao-macros` | `0.1.4` | `MIT OR Apache-2.0` | https://github.com/tauri-apps/tao |
-| 387 | `target-lexicon` | `0.12.16` | `Apache-2.0 WITH LLVM-exception` | https://github.com/bytecodealliance/target-lexicon |
-| 388 | `tempfile` | `3.27.0` | `MIT OR Apache-2.0` | https://github.com/Stebalien/tempfile |
-| 389 | `tendril` | `0.5.1` | `MIT OR Apache-2.0` | https://github.com/servo/html5ever |
-| 390 | `thiserror` | `1.0.69` | `MIT OR Apache-2.0` | https://github.com/dtolnay/thiserror |
-| 391 | `thiserror` | `2.0.21` | `MIT OR Apache-2.0` | https://github.com/dtolnay/thiserror |
-| 392 | `thiserror-impl` | `1.0.69` | `MIT OR Apache-2.0` | https://github.com/dtolnay/thiserror |
-| 393 | `thiserror-impl` | `2.0.21` | `MIT OR Apache-2.0` | https://github.com/dtolnay/thiserror |
-| 394 | `time` | `0.3.55` | `MIT OR Apache-2.0` | https://github.com/time-rs/time |
-| 395 | `time-core` | `0.1.9` | `MIT OR Apache-2.0` | https://github.com/time-rs/time |
-| 396 | `time-macros` | `0.2.32` | `MIT OR Apache-2.0` | https://github.com/time-rs/time |
-| 397 | `tiny-skia` | `0.12.0` | `BSD-3-Clause` | https://github.com/linebender/tiny-skia |
-| 398 | `tiny-skia-path` | `0.12.0` | `BSD-3-Clause` | https://github.com/linebender/tiny-skia/tree/master/path |
-| 399 | `tinystr` | `0.8.5` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
-| 400 | `tinyvec` | `1.13.3` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/Lokathor/tinyvec |
-| 401 | `tokio` | `1.54.1` | `MIT` | https://github.com/tokio-rs/tokio |
-| 402 | `tokio-macros` | `2.7.2` | `MIT` | https://github.com/tokio-rs/tokio |
-| 403 | `tokio-rustls` | `0.26.6` | `MIT OR Apache-2.0` | https://github.com/rustls/tokio-rustls |
-| 404 | `tokio-tungstenite` | `0.29.0` | `MIT` | https://github.com/snapview/tokio-tungstenite |
-| 405 | `tokio-util` | `0.7.20` | `MIT` | https://github.com/tokio-rs/tokio |
-| 406 | `toml` | `0.8.2` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
-| 407 | `toml` | `1.2.3+spec-1.1.0` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
-| 408 | `toml_datetime` | `0.6.3` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
-| 409 | `toml_datetime` | `1.1.3+spec-1.1.0` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
-| 410 | `toml_edit` | `0.19.15` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
-| 411 | `toml_edit` | `0.20.2` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
-| 412 | `toml_edit` | `0.25.20+spec-1.1.0` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
-| 413 | `toml_parser` | `1.1.7+spec-1.1.0` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
-| 414 | `toml_writer` | `1.2.0+spec-1.1.0` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
-| 415 | `tower` | `0.5.3` | `MIT` | https://github.com/tower-rs/tower |
-| 416 | `tower-http` | `0.6.11` | `MIT` | https://github.com/tower-rs/tower-http |
-| 417 | `tower-layer` | `0.3.3` | `MIT` | https://github.com/tower-rs/tower |
-| 418 | `tower-service` | `0.3.3` | `MIT` | https://github.com/tower-rs/tower |
-| 419 | `tracing` | `0.1.44` | `MIT` | https://github.com/tokio-rs/tracing |
-| 420 | `tracing-attributes` | `0.1.31` | `MIT` | https://github.com/tokio-rs/tracing |
-| 421 | `tracing-core` | `0.1.36` | `MIT` | https://github.com/tokio-rs/tracing |
-| 422 | `try-lock` | `0.2.5` | `MIT` | https://github.com/seanmonstar/try-lock |
-| 423 | `tungstenite` | `0.29.0` | `MIT OR Apache-2.0` | https://github.com/snapview/tungstenite-rs |
-| 424 | `typenum` | `1.20.1` | `MIT OR Apache-2.0` | https://github.com/paholg/typenum |
-| 425 | `unicode-bidi` | `0.3.18` | `MIT OR Apache-2.0` | https://github.com/servo/unicode-bidi |
-| 426 | `unicode-ident` | `1.0.27` | `(MIT OR Apache-2.0) AND Unicode-3.0` | https://github.com/dtolnay/unicode-ident |
-| 427 | `unicode-script` | `0.5.9` | `MIT OR Apache-2.0` | https://github.com/unicode-rs/unicode-script |
-| 428 | `unicode-segmentation` | `1.13.3` | `MIT OR Apache-2.0` | https://github.com/unicode-rs/unicode-segmentation |
-| 429 | `unicode-truncate` | `2.0.1` | `MIT OR Apache-2.0` | https://github.com/Aetf/unicode-truncate |
-| 430 | `unicode-vo` | `0.1.0` | `MIT/Apache-2.0` | https://github.com/RazrFalcon/unicode-vo |
-| 431 | `unicode-width` | `0.2.3` | `MIT OR Apache-2.0` | https://github.com/unicode-rs/unicode-width |
-| 432 | `universal-hash` | `0.6.1` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/traits |
-| 433 | `untrusted` | `0.9.0` | `ISC` | https://github.com/briansmith/untrusted |
-| 434 | `url` | `2.5.9` | `MIT OR Apache-2.0` | https://github.com/servo/rust-url |
-| 435 | `usvg` | `0.51.0` | `Apache-2.0 OR MIT` | https://github.com/linebender/resvg |
-| 436 | `utf8_iter` | `1.1.0` | `Apache-2.0 OR MIT` | https://github.com/hsivonen/utf8_iter |
-| 437 | `utf8parse` | `0.2.2` | `Apache-2.0 OR MIT` | https://github.com/alacritty/vte |
-| 438 | `utf_types` | `1.0.0` | `Apache-2.0 OR MIT` | https://github.com/hsivonen/utf_types |
-| 439 | `uuid` | `1.29.3` | `Apache-2.0 OR MIT` | https://github.com/uuid-rs/uuid |
-| 440 | `vcpkg` | `0.2.15` | `MIT/Apache-2.0` | https://github.com/mcgoo/vcpkg-rs |
-| 441 | `version-compare` | `0.2.1` | `MIT` | https://gitlab.com/timvisee/version-compare |
-| 442 | `version_check` | `0.9.5` | `MIT/Apache-2.0` | https://github.com/SergioBenitez/version_check |
-| 443 | `walkdir` | `2.5.1` | `Unlicense/MIT` | https://github.com/BurntSushi/walkdir |
-| 444 | `want` | `0.3.2` | `MIT` | https://github.com/seanmonstar/want |
-| 445 | `wasi` | `0.11.1+wasi-snapshot-preview1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | https://github.com/bytecodealliance/wasi |
-| 446 | `wasip2` | `1.0.4+wasi-0.2.12` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | https://github.com/bytecodealliance/wasi-rs |
-| 447 | `wasm-bindgen` | `0.2.130` | `MIT OR Apache-2.0` | https://github.com/wasm-bindgen/wasm-bindgen |
-| 448 | `wasm-bindgen-futures` | `0.4.80` | `MIT OR Apache-2.0` | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/futures |
-| 449 | `wasm-bindgen-macro` | `0.2.130` | `MIT OR Apache-2.0` | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro |
-| 450 | `wasm-bindgen-macro-support` | `0.2.130` | `MIT OR Apache-2.0` | https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support |
-| 451 | `wasm-bindgen-shared` | `0.2.130` | `MIT OR Apache-2.0` | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared |
-| 452 | `wasm-streams` | `0.4.2` | `MIT OR Apache-2.0` | https://github.com/MattiasBuelens/wasm-streams/ |
-| 453 | `web-sys` | `0.3.107` | `MIT OR Apache-2.0` | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys |
-| 454 | `web-time` | `1.1.0` | `MIT OR Apache-2.0` | https://github.com/daxpedda/web-time |
-| 455 | `web_atoms` | `0.3.0` | `MIT OR Apache-2.0` | https://github.com/servo/html5ever |
-| 456 | `webkit2gtk` | `2.0.2` | `MIT` | https://github.com/tauri-apps/webkit2gtk-rs |
-| 457 | `webkit2gtk-sys` | `2.0.2` | `MIT` | https://github.com/tauri-apps/webkit2gtk-rs |
-| 458 | `webpki-roots` | `1.0.12` | `CDLA-Permissive-2.0` | https://github.com/rustls/webpki-roots |
-| 459 | `webview2-com` | `0.39.1` | `MIT` | https://github.com/wravery/webview2-rs |
-| 460 | `webview2-com-macros` | `0.8.1` | `MIT` | https://github.com/wravery/webview2-rs |
-| 461 | `webview2-com-sys` | `0.39.1` | `MIT` | https://github.com/wravery/webview2-rs |
-| 462 | `winapi` | `0.3.9` | `MIT/Apache-2.0` | https://github.com/retep998/winapi-rs |
-| 463 | `winapi-i686-pc-windows-gnu` | `0.4.0` | `MIT/Apache-2.0` | https://github.com/retep998/winapi-rs |
-| 464 | `winapi-util` | `0.1.11` | `Unlicense OR MIT` | https://github.com/BurntSushi/winapi-util |
-| 465 | `winapi-x86_64-pc-windows-gnu` | `0.4.0` | `MIT/Apache-2.0` | https://github.com/retep998/winapi-rs |
-| 466 | `windows` | `0.62.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 467 | `windows-collections` | `0.3.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 468 | `windows-core` | `0.62.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 469 | `windows-future` | `0.3.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 470 | `windows-implement` | `0.60.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 471 | `windows-interface` | `0.59.3` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 472 | `windows-link` | `0.2.1` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 473 | `windows-numerics` | `0.3.1` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 474 | `windows-result` | `0.4.1` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 475 | `windows-strings` | `0.5.1` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 476 | `windows-sys` | `0.45.0` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 477 | `windows-sys` | `0.52.0` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 478 | `windows-sys` | `0.61.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 479 | `windows-targets` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 480 | `windows-targets` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 481 | `windows-threading` | `0.2.1` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 482 | `windows-version` | `0.1.7` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 483 | `windows_aarch64_gnullvm` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 484 | `windows_aarch64_gnullvm` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 485 | `windows_aarch64_msvc` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 486 | `windows_aarch64_msvc` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 487 | `windows_i686_gnu` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 488 | `windows_i686_gnu` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 489 | `windows_i686_gnullvm` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 490 | `windows_i686_msvc` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 491 | `windows_i686_msvc` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 492 | `windows_x86_64_gnu` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 493 | `windows_x86_64_gnu` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 494 | `windows_x86_64_gnullvm` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 495 | `windows_x86_64_gnullvm` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 496 | `windows_x86_64_msvc` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 497 | `windows_x86_64_msvc` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
-| 498 | `winnow` | `0.5.40` | `MIT` | https://github.com/winnow-rs/winnow |
-| 499 | `winnow` | `1.0.5` | `MIT` | https://github.com/winnow-rs/winnow |
-| 500 | `wit-bindgen` | `0.57.1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | https://github.com/bytecodealliance/wit-bindgen |
-| 501 | `wnaf` | `0.14.1` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/elliptic-curves |
-| 502 | `writeable` | `0.6.4` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
-| 503 | `wry` | `0.57.3` | `Apache-2.0 OR MIT` | https://github.com/tauri-apps/wry |
-| 504 | `x11` | `2.21.0` | `MIT` | https://github.com/AltF02/x11-rs.git |
-| 505 | `x11-dl` | `2.21.0` | `MIT` | https://github.com/AltF02/x11-rs.git |
-| 506 | `xmlwriter` | `0.1.0` | `MIT` | https://github.com/RazrFalcon/xmlwriter |
-| 507 | `yoke` | `0.8.4` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
-| 508 | `yoke-derive` | `0.8.4` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
-| 509 | `zerocopy` | `0.8.66` | `BSD-2-Clause OR Apache-2.0 OR MIT` | https://github.com/google/zerocopy |
-| 510 | `zerocopy-derive` | `0.8.66` | `BSD-2-Clause OR Apache-2.0 OR MIT` | https://github.com/google/zerocopy |
-| 511 | `zerofrom` | `0.1.8` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
-| 512 | `zerofrom-derive` | `0.1.8` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
-| 513 | `zeroize` | `1.9.2` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/utils |
-| 514 | `zerotrie` | `0.2.5` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
-| 515 | `zerovec` | `0.11.9` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
-| 516 | `zerovec-derive` | `0.11.7` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
-| 517 | `zlib-rs` | `0.6.9` | `Zlib` | https://github.com/trifectatechfoundation/zlib-rs |
-| 518 | `zmij` | `1.0.23` | `MIT` | https://github.com/dtolnay/zmij |
+| 2 | `adobe-cmap-parser` | `0.4.1` | `MIT` | https://github.com/jrmuizel/adobe-cmap-parser |
+| 3 | `aead` | `0.6.1` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/traits |
+| 4 | `aes` | `0.8.4` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/block-ciphers |
+| 5 | `allocator-api2` | `0.2.22` | `MIT OR Apache-2.0` | https://github.com/zakarumych/allocator-api2 |
+| 6 | `android_system_properties` | `0.1.6` | `MIT OR Apache-2.0` | https://github.com/nical/android_system_properties |
+| 7 | `anstream` | `1.0.0` | `MIT OR Apache-2.0` | https://github.com/rust-cli/anstyle.git |
+| 8 | `anstyle` | `1.0.14` | `MIT OR Apache-2.0` | https://github.com/rust-cli/anstyle.git |
+| 9 | `anstyle-parse` | `1.0.0` | `MIT OR Apache-2.0` | https://github.com/rust-cli/anstyle.git |
+| 10 | `anstyle-query` | `1.1.5` | `MIT OR Apache-2.0` | https://github.com/rust-cli/anstyle.git |
+| 11 | `anstyle-wincon` | `3.0.11` | `MIT OR Apache-2.0` | https://github.com/rust-cli/anstyle.git |
+| 12 | `anyhow` | `1.0.105` | `MIT OR Apache-2.0` | https://github.com/dtolnay/anyhow |
+| 13 | `approx` | `0.5.1` | `Apache-2.0` | https://github.com/brendanzab/approx |
+| 14 | `argon2` | `0.6.0` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/password-hashes |
+| 15 | `arrayref` | `0.3.9` | `BSD-2-Clause` | https://github.com/droundy/arrayref |
+| 16 | `arrayvec` | `0.7.9` | `MIT OR Apache-2.0` | https://github.com/bluss/arrayvec |
+| 17 | `atk` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
+| 18 | `atk-sys` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
+| 19 | `atomic-waker` | `1.1.2` | `Apache-2.0 OR MIT` | https://github.com/smol-rs/atomic-waker |
+| 20 | `autocfg` | `1.5.1` | `Apache-2.0 OR MIT` | https://github.com/cuviper/autocfg |
+| 21 | `axum` | `0.8.9` | `MIT` | https://github.com/tokio-rs/axum |
+| 22 | `axum-core` | `0.5.6` | `MIT` | https://github.com/tokio-rs/axum |
+| 23 | `base16ct` | `1.0.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
+| 24 | `base64` | `0.22.1` | `MIT OR Apache-2.0` | https://github.com/marshallpierce/rust-base64 |
+| 25 | `base64` | `0.23.1` | `MIT OR Apache-2.0` | https://github.com/marshallpierce/rust-base64 |
+| 26 | `base64ct` | `1.8.3` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
+| 27 | `bit-set` | `0.11.1` | `Apache-2.0 OR MIT` | https://github.com/contain-rs/bit-vec |
+| 28 | `bit-vec` | `0.10.2` | `Apache-2.0 OR MIT` | https://github.com/contain-rs/bit-vec |
+| 29 | `bitflags` | `1.3.2` | `MIT/Apache-2.0` | https://github.com/bitflags/bitflags |
+| 30 | `bitflags` | `2.13.2` | `MIT OR Apache-2.0` | https://github.com/bitflags/bitflags |
+| 31 | `blake2` | `0.11.0` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/hashes |
+| 32 | `block-buffer` | `0.10.4` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/utils |
+| 33 | `block-buffer` | `0.12.2` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/utils |
+| 34 | `block-padding` | `0.3.3` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/utils |
+| 35 | `block2` | `0.6.2` | `MIT` | https://github.com/madsmtm/objc2 |
+| 36 | `bumpalo` | `3.20.4` | `MIT OR Apache-2.0` | https://github.com/fitzgen/bumpalo |
+| 37 | `by_address` | `1.2.1` | `MIT OR Apache-2.0` | https://github.com/mbrubeck/by_address |
+| 38 | `bytemuck` | `1.25.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/Lokathor/bytemuck |
+| 39 | `bytemuck_derive` | `1.12.1` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/Lokathor/bytemuck |
+| 40 | `bytes` | `1.12.2` | `MIT` | https://github.com/tokio-rs/bytes |
+| 41 | `cairo-rs` | `0.18.5` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
+| 42 | `cairo-sys-rs` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
+| 43 | `castaway` | `0.2.4` | `MIT` | https://github.com/sagebind/castaway |
+| 44 | `cbc` | `0.1.2` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/block-modes |
+| 45 | `cc` | `1.12.0` | `MIT OR Apache-2.0` | https://github.com/rust-lang/cc-rs |
+| 46 | `cesu8` | `1.1.0` | `Apache-2.0/MIT` | https://github.com/emk/cesu8-rs |
+| 47 | `cff-parser` | `0.2.0` | `MIT OR Apache-2.0` | https://github.com/jrmuizel/cff-parser |
+| 48 | `cfg-expr` | `0.15.8` | `MIT OR Apache-2.0` | https://github.com/EmbarkStudios/cfg-expr |
+| 49 | `cfg-if` | `1.0.5` | `MIT OR Apache-2.0` | https://github.com/rust-lang/cfg-if |
+| 50 | `cfg_aliases` | `0.2.2` | `MIT` | https://github.com/katharostech/cfg_aliases |
+| 51 | `chacha20` | `0.10.2` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/stream-ciphers |
+| 52 | `chacha20poly1305` | `0.11.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/AEADs |
+| 53 | `chrono` | `0.4.45` | `MIT OR Apache-2.0` | https://github.com/chronotope/chrono |
+| 54 | `cipher` | `0.4.4` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/traits |
+| 55 | `cipher` | `0.5.2` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/traits |
+| 56 | `clap` | `4.6.10` | `MIT OR Apache-2.0` | https://github.com/clap-rs/clap |
+| 57 | `clap_builder` | `4.6.10` | `MIT OR Apache-2.0` | https://github.com/clap-rs/clap |
+| 58 | `clap_derive` | `4.6.9` | `MIT OR Apache-2.0` | https://github.com/clap-rs/clap |
+| 59 | `clap_lex` | `1.1.2` | `MIT OR Apache-2.0` | https://github.com/clap-rs/clap |
+| 60 | `cmov` | `0.5.4` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/utils |
+| 61 | `colorchoice` | `1.0.5` | `MIT OR Apache-2.0` | https://github.com/rust-cli/anstyle.git |
+| 62 | `combine` | `4.6.9` | `MIT` | https://github.com/Marwes/combine |
+| 63 | `compact_str` | `0.9.1` | `MIT` | https://github.com/ParkMyCar/compact_str |
+| 64 | `const-oid` | `0.10.3` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
+| 65 | `convert_case` | `0.10.0` | `MIT` | https://github.com/rutrum/convert-case |
+| 66 | `cookie` | `0.18.4` | `MIT OR Apache-2.0` | https://github.com/SergioBenitez/cookie-rs |
+| 67 | `core-foundation` | `0.10.1` | `MIT OR Apache-2.0` | https://github.com/servo/core-foundation-rs |
+| 68 | `core-foundation-sys` | `0.8.7` | `MIT OR Apache-2.0` | https://github.com/servo/core-foundation-rs |
+| 69 | `core-graphics` | `0.25.0` | `MIT OR Apache-2.0` | https://github.com/servo/core-foundation-rs |
+| 70 | `core-graphics-types` | `0.2.0` | `MIT OR Apache-2.0` | https://github.com/servo/core-foundation-rs |
+| 71 | `core_detect` | `1.0.0` | `MIT OR Apache-2.0` | https://github.com/thomcc/core_detect |
+| 72 | `cpubits` | `0.1.1` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/utils |
+| 73 | `cpufeatures` | `0.2.17` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/utils |
+| 74 | `cpufeatures` | `0.3.1` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/utils |
+| 75 | `crc32fast` | `1.5.6` | `MIT OR Apache-2.0` | https://github.com/srijs/rust-crc32fast |
+| 76 | `critical-section` | `1.2.0` | `MIT OR Apache-2.0` | https://github.com/rust-embedded/critical-section |
+| 77 | `crossbeam-channel` | `0.5.17` | `MIT OR Apache-2.0` | https://github.com/crossbeam-rs/crossbeam |
+| 78 | `crossbeam-utils` | `0.8.23` | `MIT OR Apache-2.0` | https://github.com/crossbeam-rs/crossbeam |
+| 79 | `crossterm` | `0.29.0` | `MIT` | https://github.com/crossterm-rs/crossterm |
+| 80 | `crossterm_winapi` | `0.9.1` | `MIT` | https://github.com/crossterm-rs/crossterm-winapi |
+| 81 | `crypto-bigint` | `0.7.12` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/crypto-bigint |
+| 82 | `crypto-common` | `0.1.7` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/traits |
+| 83 | `crypto-common` | `0.2.2` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/traits |
+| 84 | `cssparser` | `0.38.0` | `MPL-2.0` | https://github.com/servo/rust-cssparser |
+| 85 | `cssparser-macros` | `0.7.1` | `MPL-2.0` | https://github.com/servo/rust-cssparser |
+| 86 | `ctutils` | `0.4.9` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/utils |
+| 87 | `darling` | `0.24.1` | `MIT` | https://github.com/TedDriggs/darling |
+| 88 | `darling_core` | `0.24.1` | `MIT` | https://github.com/TedDriggs/darling |
+| 89 | `darling_macro` | `0.24.1` | `MIT` | https://github.com/TedDriggs/darling |
+| 90 | `data-encoding` | `2.11.1` | `MIT` | https://github.com/ia0/data-encoding |
+| 91 | `data-url` | `0.3.2` | `MIT OR Apache-2.0` | https://github.com/servo/rust-url |
+| 92 | `dbus` | `0.9.12` | `Apache-2.0/MIT` | https://github.com/diwic/dbus-rs |
+| 93 | `der` | `0.8.3` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
+| 94 | `deranged` | `0.5.9` | `MIT OR Apache-2.0` | https://github.com/jhpratt/deranged |
+| 95 | `derive_more` | `2.1.1` | `MIT` | https://github.com/JelteF/derive_more |
+| 96 | `derive_more-impl` | `2.1.1` | `MIT` | https://github.com/JelteF/derive_more |
+| 97 | `digest` | `0.10.7` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/traits |
+| 98 | `digest` | `0.11.3` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/traits |
+| 99 | `dirs` | `7.0.0` | `MIT OR Apache-2.0` | https://codeberg.org/dirs/dirs-rs |
+| 100 | `dirs-sys` | `0.5.0` | `MIT OR Apache-2.0` | https://github.com/dirs-dev/dirs-sys-rs |
+| 101 | `dispatch2` | `0.3.1` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
+| 102 | `displaydoc` | `0.2.7` | `MIT OR Apache-2.0` | https://github.com/yaahc/displaydoc |
+| 103 | `dlopen2` | `0.8.2` | `MIT` | https://github.com/OpenByteDev/dlopen2 |
+| 104 | `dlopen2_derive` | `0.4.3` | `MIT` | https://github.com/OpenByteDev/dlopen2 |
+| 105 | `document-features` | `0.2.12` | `MIT OR Apache-2.0` | https://github.com/slint-ui/document-features |
+| 106 | `dom_query` | `0.29.0` | `MIT` | https://github.com/niklak/dom_query |
+| 107 | `dpi` | `0.1.2` | `Apache-2.0 AND MIT` | https://github.com/rust-windowing/winit |
+| 108 | `dtoa` | `1.0.11` | `MIT OR Apache-2.0` | https://github.com/dtolnay/dtoa |
+| 109 | `dtoa-short` | `0.3.5` | `MPL-2.0` | https://github.com/upsuper/dtoa-short |
+| 110 | `dunce` | `1.0.5` | `CC0-1.0 OR MIT-0 OR Apache-2.0` | https://gitlab.com/kornelski/dunce |
+| 111 | `ecb` | `0.1.2` | `MIT` | https://github.com/magic-akari/ecb |
+| 112 | `ecdsa` | `0.17.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/signatures |
+| 113 | `either` | `1.19.0` | `MIT OR Apache-2.0` | https://github.com/rayon-rs/either |
+| 114 | `elliptic-curve` | `0.14.3` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/traits |
+| 115 | `encoding_rs` | `0.8.44` | `(Apache-2.0 OR MIT) AND BSD-3-Clause` | https://github.com/hsivonen/encoding_rs |
+| 116 | `equivalent` | `1.0.3` | `Apache-2.0 OR MIT` | https://github.com/indexmap-rs/equivalent |
+| 117 | `errno` | `0.3.15` | `MIT OR Apache-2.0` | https://github.com/lambda-fairy/rust-errno |
+| 118 | `euclid` | `0.20.14` | `MIT / Apache-2.0` | https://github.com/servo/euclid |
+| 119 | `euclid` | `0.22.14` | `MIT OR Apache-2.0` | https://github.com/servo/euclid |
+| 120 | `fallible-iterator` | `0.3.0` | `MIT/Apache-2.0` | https://github.com/sfackler/rust-fallible-iterator |
+| 121 | `fallible-streaming-iterator` | `0.1.9` | `MIT/Apache-2.0` | https://github.com/sfackler/fallible-streaming-iterator |
+| 122 | `fastrand` | `2.5.0` | `Apache-2.0 OR MIT` | https://github.com/smol-rs/fastrand |
+| 123 | `fdeflate` | `0.3.7` | `MIT OR Apache-2.0` | https://github.com/image-rs/fdeflate |
+| 124 | `fearless_simd` | `1.4.0` | `Apache-2.0 OR MIT` | https://github.com/linebender/fearless_simd |
+| 125 | `ff` | `0.14.0` | `MIT/Apache-2.0` | https://github.com/zkcrypto/ff |
+| 126 | `field-offset` | `0.3.6` | `MIT OR Apache-2.0` | https://github.com/Diggsey/rust-field-offset |
+| 127 | `filtra` | `0.1.1` | `Apache-2.0 OR MIT` | https://github.com/LaurenzV/filtra |
+| 128 | `filtra_core` | `0.1.1` | `Apache-2.0 OR MIT` | https://github.com/LaurenzV/filtra |
+| 129 | `filtra_kernels` | `0.1.1` | `Apache-2.0 OR MIT` | https://github.com/LaurenzV/filtra |
+| 130 | `filtra_types` | `0.1.1` | `Apache-2.0 OR MIT` | https://github.com/LaurenzV/filtra |
+| 131 | `find-msvc-tools` | `0.1.16` | `MIT OR Apache-2.0` | https://github.com/rust-lang/cc-rs |
+| 132 | `flate2` | `1.1.11` | `MIT OR Apache-2.0` | https://github.com/rust-lang/flate2-rs |
+| 133 | `float-cmp` | `0.9.0` | `MIT` | https://github.com/mikedilger/float-cmp |
+| 134 | `fnv` | `1.0.7` | `Apache-2.0 / MIT` | https://github.com/servo/rust-fnv |
+| 135 | `foldhash` | `0.2.0` | `Zlib` | https://github.com/orlp/foldhash |
+| 136 | `font-types` | `0.12.7` | `MIT OR Apache-2.0` | https://github.com/googlefonts/fontations |
+| 137 | `fontconfig-parser` | `0.5.9` | `MIT` | https://github.com/Riey/fontconfig-parser |
+| 138 | `fontdb` | `0.24.0` | `MIT` | https://github.com/RazrFalcon/fontdb |
+| 139 | `foreign-types` | `0.5.0` | `MIT/Apache-2.0` | https://github.com/sfackler/foreign-types |
+| 140 | `foreign-types-macros` | `0.2.4` | `MIT/Apache-2.0` | https://github.com/sfackler/foreign-types |
+| 141 | `foreign-types-shared` | `0.3.1` | `MIT/Apache-2.0` | https://github.com/sfackler/foreign-types |
+| 142 | `form_urlencoded` | `1.2.3` | `MIT OR Apache-2.0` | https://github.com/servo/rust-url |
+| 143 | `futures-channel` | `0.3.34` | `MIT OR Apache-2.0` | https://github.com/rust-lang/futures-rs |
+| 144 | `futures-core` | `0.3.34` | `MIT OR Apache-2.0` | https://github.com/rust-lang/futures-rs |
+| 145 | `futures-executor` | `0.3.34` | `MIT OR Apache-2.0` | https://github.com/rust-lang/futures-rs |
+| 146 | `futures-io` | `0.3.34` | `MIT OR Apache-2.0` | https://github.com/rust-lang/futures-rs |
+| 147 | `futures-macro` | `0.3.34` | `MIT OR Apache-2.0` | https://github.com/rust-lang/futures-rs |
+| 148 | `futures-sink` | `0.3.34` | `MIT OR Apache-2.0` | https://github.com/rust-lang/futures-rs |
+| 149 | `futures-task` | `0.3.34` | `MIT OR Apache-2.0` | https://github.com/rust-lang/futures-rs |
+| 150 | `futures-util` | `0.3.34` | `MIT OR Apache-2.0` | https://github.com/rust-lang/futures-rs |
+| 151 | `gdk` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
+| 152 | `gdk-pixbuf` | `0.18.5` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
+| 153 | `gdk-pixbuf-sys` | `0.18.0` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
+| 154 | `gdk-sys` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
+| 155 | `gdkwayland-sys` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
+| 156 | `gdkx11` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
+| 157 | `gdkx11-sys` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
+| 158 | `generic-array` | `0.14.7` | `MIT` | https://github.com/fizyk20/generic-array.git |
+| 159 | `getrandom` | `0.2.17` | `MIT OR Apache-2.0` | https://github.com/rust-random/getrandom |
+| 160 | `getrandom` | `0.3.4` | `MIT OR Apache-2.0` | https://github.com/rust-random/getrandom |
+| 161 | `getrandom` | `0.4.3` | `MIT OR Apache-2.0` | https://github.com/rust-random/getrandom |
+| 162 | `gio` | `0.18.4` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
+| 163 | `gio-sys` | `0.18.1` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
+| 164 | `glib` | `0.18.5` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
+| 165 | `glib-macros` | `0.18.5` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
+| 166 | `glib-sys` | `0.18.1` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
+| 167 | `gobject-sys` | `0.18.0` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
+| 168 | `group` | `0.14.0` | `MIT/Apache-2.0` | https://github.com/zkcrypto/group |
+| 169 | `gtk` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
+| 170 | `gtk-sys` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
+| 171 | `gtk3-macros` | `0.18.2` | `MIT` | https://github.com/gtk-rs/gtk3-rs |
+| 172 | `h2` | `0.4.21` | `MIT` | https://github.com/hyperium/h2 |
+| 173 | `harfrust` | `0.16.2` | `MIT` | https://github.com/harfbuzz/harfrust |
+| 174 | `hashbrown` | `0.17.2` | `MIT OR Apache-2.0` | https://github.com/rust-lang/hashbrown |
+| 175 | `hashlink` | `0.12.2` | `MIT OR Apache-2.0` | https://github.com/djc/hashlink |
+| 176 | `heck` | `0.4.1` | `MIT OR Apache-2.0` | https://github.com/withoutboats/heck |
+| 177 | `heck` | `0.5.0` | `MIT OR Apache-2.0` | https://github.com/withoutboats/heck |
+| 178 | `hmac` | `0.13.0` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/MACs |
+| 179 | `html5ever` | `0.40.1` | `MIT OR Apache-2.0` | https://github.com/servo/html5ever |
+| 180 | `http` | `1.5.0` | `MIT OR Apache-2.0` | https://github.com/hyperium/http |
+| 181 | `http-body` | `1.1.0` | `MIT` | https://github.com/hyperium/http-body |
+| 182 | `http-body-util` | `0.1.5` | `MIT` | https://github.com/hyperium/http-body |
+| 183 | `httparse` | `1.10.1` | `MIT OR Apache-2.0` | https://github.com/seanmonstar/httparse |
+| 184 | `httpdate` | `1.0.3` | `MIT OR Apache-2.0` | https://github.com/pyfisch/httpdate |
+| 185 | `hybrid-array` | `0.4.15` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/hybrid-array |
+| 186 | `hyper` | `1.13.0` | `MIT` | https://github.com/hyperium/hyper |
+| 187 | `hyper-rustls` | `0.27.10` | `Apache-2.0 OR ISC OR MIT` | https://github.com/rustls/hyper-rustls |
+| 188 | `hyper-util` | `0.1.21` | `MIT` | https://github.com/hyperium/hyper-util |
+| 189 | `iana-time-zone` | `0.1.65` | `MIT OR Apache-2.0` | https://github.com/strawlab/iana-time-zone |
+| 190 | `iana-time-zone-haiku` | `0.1.2` | `MIT OR Apache-2.0` | https://github.com/strawlab/iana-time-zone |
+| 191 | `icu_collections` | `2.4.0` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
+| 192 | `icu_locale_core` | `2.4.0` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
+| 193 | `icu_normalizer` | `2.4.0` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
+| 194 | `icu_normalizer_data` | `2.4.0` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
+| 195 | `icu_properties` | `2.4.0` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
+| 196 | `icu_properties_data` | `2.4.0` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
+| 197 | `icu_provider` | `2.4.0` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
+| 198 | `ident_case` | `1.0.1` | `MIT/Apache-2.0` | https://github.com/TedDriggs/ident_case |
+| 199 | `idna` | `1.1.0` | `MIT OR Apache-2.0` | https://github.com/servo/rust-url/ |
+| 200 | `idna_adapter` | `1.2.2` | `Apache-2.0 OR MIT` | https://github.com/hsivonen/idna_adapter |
+| 201 | `imagesize` | `0.15.0` | `MIT` | https://github.com/Roughsketch/imagesize |
+| 202 | `indexmap` | `2.14.2` | `Apache-2.0 OR MIT` | https://github.com/indexmap-rs/indexmap |
+| 203 | `indoc` | `2.0.8` | `MIT OR Apache-2.0` | https://github.com/dtolnay/indoc |
+| 204 | `inout` | `0.1.4` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/utils |
+| 205 | `inout` | `0.2.6` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/utils |
+| 206 | `instability` | `0.3.14` | `MIT` | https://github.com/ratatui/instability |
+| 207 | `ipnet` | `2.12.3` | `MIT OR Apache-2.0` | https://github.com/krisprice/ipnet |
+| 208 | `is_terminal_polyfill` | `1.70.2` | `MIT OR Apache-2.0` | https://github.com/polyfill-rs/is_terminal_polyfill |
+| 209 | `itertools` | `0.14.0` | `MIT OR Apache-2.0` | https://github.com/rust-itertools/itertools |
+| 210 | `itoa` | `1.0.19` | `MIT OR Apache-2.0` | https://github.com/dtolnay/itoa |
+| 211 | `javascriptcore-rs` | `1.1.2` | `MIT` | https://github.com/tauri-apps/javascriptcore-rs |
+| 212 | `javascriptcore-rs-sys` | `1.1.1` | `MIT` | https://github.com/tauri-apps/javascriptcore-rs |
+| 213 | `jni` | `0.21.1` | `MIT/Apache-2.0` | https://github.com/jni-rs/jni-rs |
+| 214 | `jni-sys` | `0.3.1` | `MIT OR Apache-2.0` | https://github.com/jni-rs/jni-sys |
+| 215 | `jni-sys` | `0.4.1` | `MIT OR Apache-2.0` | https://github.com/jni-rs/jni-sys |
+| 216 | `jni-sys-macros` | `0.4.1` | `MIT OR Apache-2.0` | https://github.com/jni-rs/jni-sys |
+| 217 | `js-sys` | `0.3.107` | `MIT OR Apache-2.0` | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys |
+| 218 | `kasuari` | `0.4.13` | `MIT OR Apache-2.0` | https://github.com/ratatui/kasuari |
+| 219 | `kurbo` | `0.13.2` | `Apache-2.0 OR MIT` | https://github.com/linebender/kurbo |
+| 220 | `libc` | `0.2.191` | `MIT OR Apache-2.0` | https://github.com/rust-lang/libc |
+| 221 | `libdbus-sys` | `0.2.7` | `Apache-2.0/MIT` | https://github.com/diwic/dbus-rs |
+| 222 | `libm` | `0.2.16` | `MIT` | https://github.com/rust-lang/compiler-builtins |
+| 223 | `libredox` | `0.1.25` | `MIT` | https://gitlab.redox-os.org/redox-os/libredox.git |
+| 224 | `libsqlite3-sys` | `0.40.0` | `MIT` | https://github.com/rusqlite/rusqlite |
+| 225 | `line-clipping` | `0.3.8` | `MIT OR Apache-2.0` | https://github.com/ratatui/line-clipping |
+| 226 | `linux-raw-sys` | `0.12.1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | https://github.com/sunfishcode/linux-raw-sys |
+| 227 | `litemap` | `0.8.3` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
+| 228 | `litrs` | `1.1.0` | `MIT OR Apache-2.0` | https://github.com/LukasKalbertodt/litrs |
+| 229 | `lock_api` | `0.4.14` | `MIT OR Apache-2.0` | https://github.com/Amanieu/parking_lot |
+| 230 | `log` | `0.4.35` | `MIT OR Apache-2.0` | https://github.com/rust-lang/log |
+| 231 | `lopdf` | `0.42.0` | `MIT` | https://github.com/J-F-Liu/lopdf.git |
+| 232 | `lru` | `0.18.5` | `MIT` | https://github.com/jeromefroe/lru-rs.git |
+| 233 | `lru-slab` | `0.1.3` | `MIT OR Apache-2.0 OR Zlib` | https://github.com/Ralith/lru-slab |
+| 234 | `markup5ever` | `0.40.0` | `MIT OR Apache-2.0` | https://github.com/servo/html5ever |
+| 235 | `matchit` | `0.8.4` | `MIT AND BSD-3-Clause` | https://github.com/ibraheemdev/matchit |
+| 236 | `md-5` | `0.10.6` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/hashes |
+| 237 | `memchr` | `2.8.3` | `Unlicense OR MIT` | https://github.com/BurntSushi/memchr |
+| 238 | `memoffset` | `0.9.1` | `MIT` | https://github.com/Gilnaa/memoffset |
+| 239 | `mime` | `0.3.18` | `MIT OR Apache-2.0` | https://github.com/hyperium/mime |
+| 240 | `miniz_oxide` | `0.8.9` | `MIT OR Zlib OR Apache-2.0` | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide |
+| 241 | `miniz_oxide` | `0.9.1` | `MIT OR Zlib OR Apache-2.0` | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide |
+| 242 | `mio` | `1.2.5` | `MIT` | https://github.com/tokio-rs/mio |
+| 243 | `multiversion_no_op` | `1.0.0` | `Apache-2.0 OR MIT` | https://github.com/hsivonen/multiversion_no_op |
+| 244 | `ndk` | `0.9.0` | `MIT OR Apache-2.0` | https://github.com/rust-mobile/ndk |
+| 245 | `ndk-context` | `0.1.1` | `MIT OR Apache-2.0` | https://github.com/rust-windowing/android-ndk-rs |
+| 246 | `ndk-sys` | `0.6.0+11769913` | `MIT OR Apache-2.0` | https://github.com/rust-mobile/ndk |
+| 247 | `new_debug_unreachable` | `1.0.6` | `MIT` | https://github.com/mbrubeck/rust-debug-unreachable |
+| 248 | `nom` | `8.0.0` | `MIT` | https://github.com/rust-bakery/nom |
+| 249 | `num-conv` | `0.2.2` | `MIT OR Apache-2.0` | https://github.com/jhpratt/num-conv |
+| 250 | `num-traits` | `0.2.19` | `MIT OR Apache-2.0` | https://github.com/rust-num/num-traits |
+| 251 | `num_enum` | `0.7.6` | `BSD-3-Clause OR MIT OR Apache-2.0` | https://github.com/illicitonion/num_enum |
+| 252 | `num_enum_derive` | `0.7.6` | `BSD-3-Clause OR MIT OR Apache-2.0` | https://github.com/illicitonion/num_enum |
+| 253 | `num_threads` | `0.1.8` | `MIT OR Apache-2.0` | https://github.com/jhpratt/num_threads |
+| 254 | `objc2` | `0.6.5` | `MIT` | https://github.com/madsmtm/objc2 |
+| 255 | `objc2-app-kit` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
+| 256 | `objc2-cloud-kit` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
+| 257 | `objc2-core-data` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
+| 258 | `objc2-core-foundation` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
+| 259 | `objc2-core-graphics` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
+| 260 | `objc2-core-image` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
+| 261 | `objc2-core-location` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
+| 262 | `objc2-core-text` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
+| 263 | `objc2-encode` | `4.1.0` | `MIT` | https://github.com/madsmtm/objc2 |
+| 264 | `objc2-exception-helper` | `0.1.1` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
+| 265 | `objc2-foundation` | `0.3.2` | `MIT` | https://github.com/madsmtm/objc2 |
+| 266 | `objc2-io-surface` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
+| 267 | `objc2-quartz-core` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
+| 268 | `objc2-ui-kit` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
+| 269 | `objc2-user-notifications` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
+| 270 | `objc2-web-kit` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
+| 271 | `once_cell` | `1.21.4` | `MIT OR Apache-2.0` | https://github.com/matklad/once_cell |
+| 272 | `once_cell_polyfill` | `1.70.2` | `MIT OR Apache-2.0` | https://github.com/polyfill-rs/once_cell_polyfill |
+| 273 | `option-ext` | `0.2.0` | `MPL-2.0` | https://github.com/soc/option-ext.git |
+| 274 | `p256` | `0.14.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/elliptic-curves |
+| 275 | `palette` | `0.7.7` | `MIT OR Apache-2.0` | https://github.com/Ogeon/palette |
+| 276 | `palette_derive` | `0.7.7` | `MIT OR Apache-2.0` | https://github.com/Ogeon/palette |
+| 277 | `palette_math` | `0.7.7` | `MIT OR Apache-2.0` | https://github.com/Ogeon/palette |
+| 278 | `pango` | `0.18.3` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
+| 279 | `pango-sys` | `0.18.0` | `MIT` | https://github.com/gtk-rs/gtk-rs-core |
+| 280 | `parking_lot` | `0.12.5` | `MIT OR Apache-2.0` | https://github.com/Amanieu/parking_lot |
+| 281 | `parking_lot_core` | `0.9.12` | `MIT OR Apache-2.0` | https://github.com/Amanieu/parking_lot |
+| 282 | `password-hash` | `0.6.1` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/traits |
+| 283 | `pdf-extract` | `0.12.1` | `MIT` | https://github.com/jrmuizel/pdf-extract |
+| 284 | `pem-rfc7468` | `1.0.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
+| 285 | `percent-encoding` | `2.3.2` | `MIT OR Apache-2.0` | https://github.com/servo/rust-url/ |
+| 286 | `phc` | `0.6.1` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
+| 287 | `phf` | `0.14.0` | `MIT` | https://github.com/rust-phf/rust-phf |
+| 288 | `phf_codegen` | `0.14.0` | `MIT` | https://github.com/rust-phf/rust-phf |
+| 289 | `phf_generator` | `0.14.0` | `MIT` | https://github.com/rust-phf/rust-phf |
+| 290 | `phf_macros` | `0.14.0` | `MIT` | https://github.com/rust-phf/rust-phf |
+| 291 | `phf_shared` | `0.14.0` | `MIT` | https://github.com/rust-phf/rust-phf |
+| 292 | `pico-args` | `0.5.0` | `MIT` | https://github.com/RazrFalcon/pico-args |
+| 293 | `pin-project-lite` | `0.2.18` | `Apache-2.0 OR MIT` | https://github.com/taiki-e/pin-project-lite |
+| 294 | `pkcs8` | `0.11.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
+| 295 | `pkg-config` | `0.3.34` | `MIT OR Apache-2.0` | https://github.com/rust-lang/pkg-config-rs |
+| 296 | `png` | `0.17.16` | `MIT OR Apache-2.0` | https://github.com/image-rs/image-png |
+| 297 | `png` | `0.18.1` | `MIT OR Apache-2.0` | https://github.com/image-rs/image-png |
+| 298 | `poly1305` | `0.9.1` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/universal-hashes |
+| 299 | `polycool` | `0.4.0` | `MIT OR Apache-2.0` | https://github.com/linebender/kurbo |
+| 300 | `pom` | `1.1.0` | `MIT` | https://github.com/J-F-Liu/pom.git |
+| 301 | `portable-atomic` | `1.15.0` | `Apache-2.0 OR MIT` | https://github.com/taiki-e/portable-atomic |
+| 302 | `postscript` | `0.14.1` | `Apache-2.0 OR MIT` | https://github.com/bodoni/postscript |
+| 303 | `potential_utf` | `0.1.6` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
+| 304 | `powerfmt` | `0.2.1` | `MIT OR Apache-2.0` | https://github.com/jhpratt/powerfmt |
+| 305 | `ppv-lite86` | `0.2.21` | `MIT OR Apache-2.0` | https://github.com/cryptocorrosion/cryptocorrosion |
+| 306 | `precomputed-hash` | `0.1.1` | `MIT` | https://github.com/emilio/precomputed-hash |
+| 307 | `primefield` | `0.14.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/elliptic-curves |
+| 308 | `primeorder` | `0.14.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/elliptic-curves |
+| 309 | `proc-macro-crate` | `1.3.1` | `MIT OR Apache-2.0` | https://github.com/bkchr/proc-macro-crate |
+| 310 | `proc-macro-crate` | `2.0.2` | `MIT OR Apache-2.0` | https://github.com/bkchr/proc-macro-crate |
+| 311 | `proc-macro-crate` | `3.5.0` | `MIT OR Apache-2.0` | https://github.com/bkchr/proc-macro-crate |
+| 312 | `proc-macro-error` | `1.0.4` | `MIT OR Apache-2.0` | https://gitlab.com/CreepySkeleton/proc-macro-error |
+| 313 | `proc-macro-error-attr` | `1.0.4` | `MIT OR Apache-2.0` | https://gitlab.com/CreepySkeleton/proc-macro-error |
+| 314 | `proc-macro2` | `1.0.107` | `MIT OR Apache-2.0` | https://github.com/dtolnay/proc-macro2 |
+| 315 | `qrcode` | `0.15.0` | `MIT OR Apache-2.0` | https://github.com/kennytm/qrcode-rust |
+| 316 | `quinn` | `0.11.12` | `MIT OR Apache-2.0` | https://github.com/quinn-rs/quinn |
+| 317 | `quinn-proto` | `0.11.19` | `MIT OR Apache-2.0` | https://github.com/quinn-rs/quinn |
+| 318 | `quinn-udp` | `0.5.16` | `MIT OR Apache-2.0` | https://github.com/quinn-rs/quinn |
+| 319 | `quote` | `1.0.47` | `MIT OR Apache-2.0` | https://github.com/dtolnay/quote |
+| 320 | `r-efi` | `5.3.0` | `MIT OR Apache-2.0 (elected from MIT OR Apache-2.0 OR LGPL-2.1-or-later)` | https://github.com/r-efi/r-efi |
+| 321 | `r-efi` | `6.0.0` | `MIT OR Apache-2.0 (elected from MIT OR Apache-2.0 OR LGPL-2.1-or-later)` | https://github.com/r-efi/r-efi |
+| 322 | `rand` | `0.9.5` | `MIT OR Apache-2.0` | https://github.com/rust-random/rand |
+| 323 | `rand` | `0.10.4` | `MIT OR Apache-2.0` | https://github.com/rust-random/rand |
+| 324 | `rand_chacha` | `0.9.0` | `MIT OR Apache-2.0` | https://github.com/rust-random/rand |
+| 325 | `rand_core` | `0.9.5` | `MIT OR Apache-2.0` | https://github.com/rust-random/rand |
+| 326 | `rand_core` | `0.10.1` | `MIT OR Apache-2.0` | https://github.com/rust-random/rand_core |
+| 327 | `rand_pcg` | `0.10.3` | `MIT OR Apache-2.0` | https://github.com/rust-random/rngs |
+| 328 | `rangemap` | `1.10.0` | `MIT OR Apache-2.0` | https://github.com/jeffparsons/rangemap |
+| 329 | `ratatui` | `0.30.2` | `MIT` | https://github.com/ratatui/ratatui |
+| 330 | `ratatui-core` | `0.1.2` | `MIT` | https://github.com/ratatui/ratatui |
+| 331 | `ratatui-crossterm` | `0.1.2` | `MIT` | https://github.com/ratatui/ratatui |
+| 332 | `ratatui-widgets` | `0.3.2` | `MIT` | https://github.com/ratatui/ratatui |
+| 333 | `raw-window-handle` | `0.6.2` | `MIT OR Apache-2.0 OR Zlib` | https://github.com/rust-windowing/raw-window-handle |
+| 334 | `read-fonts` | `0.47.0` | `MIT OR Apache-2.0` | https://github.com/googlefonts/fontations |
+| 335 | `redox_syscall` | `0.5.18` | `MIT` | https://gitlab.redox-os.org/redox-os/syscall |
+| 336 | `redox_users` | `0.5.3` | `MIT` | https://gitlab.redox-os.org/redox-os/users |
+| 337 | `regex-lite` | `0.1.9` | `MIT OR Apache-2.0` | https://github.com/rust-lang/regex |
+| 338 | `reqwest` | `0.12.28` | `MIT OR Apache-2.0` | https://github.com/seanmonstar/reqwest |
+| 339 | `resvg` | `0.51.0` | `Apache-2.0 OR MIT` | https://github.com/linebender/resvg |
+| 340 | `rfc6979` | `0.6.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/signatures |
+| 341 | `rgb` | `0.8.53` | `MIT` | https://github.com/kornelski/rust-rgb |
+| 342 | `ring` | `0.17.14` | `Apache-2.0 AND ISC` | https://github.com/briansmith/ring |
+| 343 | `roxmltree` | `0.21.3` | `MIT OR Apache-2.0` | https://github.com/RazrFalcon/roxmltree |
+| 344 | `rsqlite-vfs` | `0.2.0` | `MIT` | https://github.com/Spxg/sqlite-wasm-rs |
+| 345 | `rusqlite` | `0.43.0` | `MIT` | https://github.com/rusqlite/rusqlite |
+| 346 | `rustc-hash` | `2.1.3` | `Apache-2.0 OR MIT` | https://github.com/rust-lang/rustc-hash |
+| 347 | `rustc_version` | `0.4.1` | `MIT OR Apache-2.0` | https://github.com/djc/rustc-version-rs |
+| 348 | `rustix` | `1.1.6` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | https://github.com/bytecodealliance/rustix |
+| 349 | `rustls` | `0.23.46` | `Apache-2.0 OR ISC OR MIT` | https://github.com/rustls/rustls |
+| 350 | `rustls-pki-types` | `1.16.0` | `MIT OR Apache-2.0` | https://github.com/rustls/pki-types |
+| 351 | `rustls-webpki` | `0.103.17` | `ISC` | https://github.com/rustls/webpki |
+| 352 | `rustversion` | `1.0.23` | `MIT OR Apache-2.0` | https://github.com/dtolnay/rustversion |
+| 353 | `ryu` | `1.0.23` | `Apache-2.0 (elected from Apache-2.0 OR BSL-1.0)` | https://github.com/dtolnay/ryu |
+| 354 | `same-file` | `1.0.6` | `Unlicense/MIT` | https://github.com/BurntSushi/same-file |
+| 355 | `scopeguard` | `1.2.0` | `MIT OR Apache-2.0` | https://github.com/bluss/scopeguard |
+| 356 | `sec1` | `0.8.1` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
+| 357 | `selectors` | `0.41.0` | `MPL-2.0` | https://github.com/servo/stylo |
+| 358 | `semver` | `1.0.28` | `MIT OR Apache-2.0` | https://github.com/dtolnay/semver |
+| 359 | `serde` | `1.0.229` | `MIT OR Apache-2.0` | https://github.com/serde-rs/serde |
+| 360 | `serde_core` | `1.0.229` | `MIT OR Apache-2.0` | https://github.com/serde-rs/serde |
+| 361 | `serde_derive` | `1.0.229` | `MIT OR Apache-2.0` | https://github.com/serde-rs/serde |
+| 362 | `serde_json` | `1.0.154` | `MIT OR Apache-2.0` | https://github.com/serde-rs/json |
+| 363 | `serde_path_to_error` | `0.1.20` | `MIT OR Apache-2.0` | https://github.com/dtolnay/path-to-error |
+| 364 | `serde_spanned` | `0.6.9` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
+| 365 | `serde_spanned` | `1.1.3` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
+| 366 | `serde_urlencoded` | `0.7.1` | `MIT/Apache-2.0` | https://github.com/nox/serde_urlencoded |
+| 367 | `serdect` | `0.4.3` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
+| 368 | `servo_arc` | `0.5.0` | `MIT OR Apache-2.0` | https://github.com/servo/stylo |
+| 369 | `sha1` | `0.10.7` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/hashes |
+| 370 | `sha2` | `0.10.9` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/hashes |
+| 371 | `sha2` | `0.11.3` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/hashes |
+| 372 | `shlex` | `2.0.1` | `MIT OR Apache-2.0` | https://github.com/comex/rust-shlex |
+| 373 | `signal-hook` | `0.3.18` | `Apache-2.0/MIT` | https://github.com/vorner/signal-hook |
+| 374 | `signal-hook-mio` | `0.2.5` | `MIT OR Apache-2.0` | https://github.com/vorner/signal-hook |
+| 375 | `signal-hook-registry` | `1.4.8` | `MIT OR Apache-2.0` | https://github.com/vorner/signal-hook |
+| 376 | `signature` | `3.0.0` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/traits |
+| 377 | `simd-adler32` | `0.3.10` | `MIT` | https://github.com/mcountryman/simd-adler32 |
+| 378 | `simdutf8` | `0.1.5` | `MIT OR Apache-2.0` | https://github.com/rusticstuff/simdutf8 |
+| 379 | `simplecss` | `0.2.2` | `Apache-2.0 OR MIT` | https://github.com/linebender/simplecss |
+| 380 | `siphasher` | `1.0.4` | `MIT OR Apache-2.0` | https://github.com/jedisct1/rust-siphash |
+| 381 | `skrifa` | `0.50.0` | `MIT OR Apache-2.0` | https://github.com/googlefonts/fontations |
+| 382 | `slab` | `0.4.12` | `MIT` | https://github.com/tokio-rs/slab |
+| 383 | `slotmap` | `1.1.1` | `Zlib` | https://github.com/orlp/slotmap |
+| 384 | `smallvec` | `1.16.6` | `MIT OR Apache-2.0` | https://github.com/smallvec/smallvec |
+| 385 | `socket2` | `0.6.5` | `MIT OR Apache-2.0` | https://github.com/rust-lang/socket2 |
+| 386 | `soup3` | `0.5.0` | `MIT` | https://gitlab.gnome.org/World/Rust/soup3-rs |
+| 387 | `soup3-sys` | `0.5.0` | `MIT` | https://gitlab.gnome.org/World/Rust/soup3-rs |
+| 388 | `spki` | `0.8.1` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
+| 389 | `sqlite-wasm-rs` | `0.6.3` | `MIT` | https://github.com/Spxg/sqlite-wasm-rs |
+| 390 | `stable_deref_trait` | `1.2.1` | `MIT OR Apache-2.0` | https://github.com/storyyeller/stable_deref_trait |
+| 391 | `static_assertions` | `1.1.0` | `MIT OR Apache-2.0` | https://github.com/nvzqz/static-assertions-rs |
+| 392 | `strict-num` | `0.1.1` | `MIT` | https://github.com/RazrFalcon/strict-num |
+| 393 | `string_cache` | `0.11.0` | `MIT OR Apache-2.0` | https://github.com/servo/string-cache |
+| 394 | `string_cache_codegen` | `0.11.2` | `MIT OR Apache-2.0` | https://github.com/servo/string-cache |
+| 395 | `stringprep` | `0.1.5` | `MIT OR Apache-2.0` | https://github.com/sfackler/rust-stringprep |
+| 396 | `strsim` | `0.11.1` | `MIT` | https://github.com/rapidfuzz/strsim-rs |
+| 397 | `strum` | `0.28.0` | `MIT` | https://github.com/Peternator7/strum |
+| 398 | `strum_macros` | `0.28.0` | `MIT` | https://github.com/Peternator7/strum |
+| 399 | `subtle` | `2.6.1` | `BSD-3-Clause` | https://github.com/dalek-cryptography/subtle |
+| 400 | `svgtypes` | `0.16.2` | `Apache-2.0 OR MIT` | https://github.com/linebender/svgtypes |
+| 401 | `syn` | `1.0.109` | `MIT OR Apache-2.0` | https://github.com/dtolnay/syn |
+| 402 | `syn` | `2.0.119` | `MIT OR Apache-2.0` | https://github.com/dtolnay/syn |
+| 403 | `syn` | `3.0.10` | `MIT OR Apache-2.0` | https://github.com/dtolnay/syn |
+| 404 | `sync_wrapper` | `1.0.2` | `Apache-2.0` | https://github.com/Actyx/sync_wrapper |
+| 405 | `synstructure` | `0.14.0` | `MIT` | https://github.com/mystor/synstructure |
+| 406 | `system-deps` | `6.2.2` | `MIT OR Apache-2.0` | https://github.com/gdesmott/system-deps |
+| 407 | `tao` | `0.37.3` | `Apache-2.0` | https://github.com/tauri-apps/tao |
+| 408 | `tao-macros` | `0.1.4` | `MIT OR Apache-2.0` | https://github.com/tauri-apps/tao |
+| 409 | `target-lexicon` | `0.12.16` | `Apache-2.0 WITH LLVM-exception` | https://github.com/bytecodealliance/target-lexicon |
+| 410 | `tempfile` | `3.27.0` | `MIT OR Apache-2.0` | https://github.com/Stebalien/tempfile |
+| 411 | `tendril` | `0.5.1` | `MIT OR Apache-2.0` | https://github.com/servo/html5ever |
+| 412 | `thiserror` | `1.0.69` | `MIT OR Apache-2.0` | https://github.com/dtolnay/thiserror |
+| 413 | `thiserror` | `2.0.21` | `MIT OR Apache-2.0` | https://github.com/dtolnay/thiserror |
+| 414 | `thiserror-impl` | `1.0.69` | `MIT OR Apache-2.0` | https://github.com/dtolnay/thiserror |
+| 415 | `thiserror-impl` | `2.0.21` | `MIT OR Apache-2.0` | https://github.com/dtolnay/thiserror |
+| 416 | `time` | `0.3.55` | `MIT OR Apache-2.0` | https://github.com/time-rs/time |
+| 417 | `time-core` | `0.1.9` | `MIT OR Apache-2.0` | https://github.com/time-rs/time |
+| 418 | `time-macros` | `0.2.32` | `MIT OR Apache-2.0` | https://github.com/time-rs/time |
+| 419 | `tiny-skia` | `0.12.0` | `BSD-3-Clause` | https://github.com/linebender/tiny-skia |
+| 420 | `tiny-skia-path` | `0.12.0` | `BSD-3-Clause` | https://github.com/linebender/tiny-skia/tree/master/path |
+| 421 | `tinystr` | `0.8.5` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
+| 422 | `tinyvec` | `1.13.3` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/Lokathor/tinyvec |
+| 423 | `tokio` | `1.54.1` | `MIT` | https://github.com/tokio-rs/tokio |
+| 424 | `tokio-macros` | `2.7.2` | `MIT` | https://github.com/tokio-rs/tokio |
+| 425 | `tokio-rustls` | `0.26.6` | `MIT OR Apache-2.0` | https://github.com/rustls/tokio-rustls |
+| 426 | `tokio-tungstenite` | `0.29.0` | `MIT` | https://github.com/snapview/tokio-tungstenite |
+| 427 | `tokio-util` | `0.7.20` | `MIT` | https://github.com/tokio-rs/tokio |
+| 428 | `toml` | `0.8.2` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
+| 429 | `toml` | `1.2.3+spec-1.1.0` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
+| 430 | `toml_datetime` | `0.6.3` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
+| 431 | `toml_datetime` | `1.1.3+spec-1.1.0` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
+| 432 | `toml_edit` | `0.19.15` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
+| 433 | `toml_edit` | `0.20.2` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
+| 434 | `toml_edit` | `0.25.20+spec-1.1.0` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
+| 435 | `toml_parser` | `1.1.7+spec-1.1.0` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
+| 436 | `toml_writer` | `1.2.0+spec-1.1.0` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
+| 437 | `tower` | `0.5.3` | `MIT` | https://github.com/tower-rs/tower |
+| 438 | `tower-http` | `0.6.11` | `MIT` | https://github.com/tower-rs/tower-http |
+| 439 | `tower-layer` | `0.3.3` | `MIT` | https://github.com/tower-rs/tower |
+| 440 | `tower-service` | `0.3.3` | `MIT` | https://github.com/tower-rs/tower |
+| 441 | `tracing` | `0.1.44` | `MIT` | https://github.com/tokio-rs/tracing |
+| 442 | `tracing-attributes` | `0.1.31` | `MIT` | https://github.com/tokio-rs/tracing |
+| 443 | `tracing-core` | `0.1.36` | `MIT` | https://github.com/tokio-rs/tracing |
+| 444 | `try-lock` | `0.2.5` | `MIT` | https://github.com/seanmonstar/try-lock |
+| 445 | `ttf-parser` | `0.25.1` | `MIT OR Apache-2.0` | https://github.com/harfbuzz/ttf-parser |
+| 446 | `tungstenite` | `0.29.0` | `MIT OR Apache-2.0` | https://github.com/snapview/tungstenite-rs |
+| 447 | `type1-encoding-parser` | `0.1.1` | `MIT` | https://github.com/jrmuizel/type1-encoding-parser |
+| 448 | `typenum` | `1.20.1` | `MIT OR Apache-2.0` | https://github.com/paholg/typenum |
+| 449 | `unicode-bidi` | `0.3.18` | `MIT OR Apache-2.0` | https://github.com/servo/unicode-bidi |
+| 450 | `unicode-ident` | `1.0.27` | `(MIT OR Apache-2.0) AND Unicode-3.0` | https://github.com/dtolnay/unicode-ident |
+| 451 | `unicode-normalization` | `0.1.26` | `(MIT OR Apache-2.0) AND Unicode-3.0` | https://github.com/unicode-rs/unicode-normalization |
+| 452 | `unicode-properties` | `0.1.5` | `(MIT OR Apache-2.0) AND Unicode-3.0` | https://github.com/unicode-rs/unicode-properties |
+| 453 | `unicode-script` | `0.5.9` | `MIT OR Apache-2.0` | https://github.com/unicode-rs/unicode-script |
+| 454 | `unicode-segmentation` | `1.13.3` | `MIT OR Apache-2.0` | https://github.com/unicode-rs/unicode-segmentation |
+| 455 | `unicode-truncate` | `2.0.1` | `MIT OR Apache-2.0` | https://github.com/Aetf/unicode-truncate |
+| 456 | `unicode-vo` | `0.1.0` | `MIT/Apache-2.0` | https://github.com/RazrFalcon/unicode-vo |
+| 457 | `unicode-width` | `0.2.3` | `MIT OR Apache-2.0` | https://github.com/unicode-rs/unicode-width |
+| 458 | `universal-hash` | `0.6.1` | `MIT OR Apache-2.0` | https://github.com/RustCrypto/traits |
+| 459 | `untrusted` | `0.9.0` | `ISC` | https://github.com/briansmith/untrusted |
+| 460 | `url` | `2.5.9` | `MIT OR Apache-2.0` | https://github.com/servo/rust-url |
+| 461 | `usvg` | `0.51.0` | `Apache-2.0 OR MIT` | https://github.com/linebender/resvg |
+| 462 | `utf8_iter` | `1.1.0` | `Apache-2.0 OR MIT` | https://github.com/hsivonen/utf8_iter |
+| 463 | `utf8parse` | `0.2.2` | `Apache-2.0 OR MIT` | https://github.com/alacritty/vte |
+| 464 | `utf_types` | `1.0.0` | `Apache-2.0 OR MIT` | https://github.com/hsivonen/utf_types |
+| 465 | `uuid` | `1.29.3` | `Apache-2.0 OR MIT` | https://github.com/uuid-rs/uuid |
+| 466 | `vcpkg` | `0.2.15` | `MIT/Apache-2.0` | https://github.com/mcgoo/vcpkg-rs |
+| 467 | `version-compare` | `0.2.1` | `MIT` | https://gitlab.com/timvisee/version-compare |
+| 468 | `version_check` | `0.9.5` | `MIT/Apache-2.0` | https://github.com/SergioBenitez/version_check |
+| 469 | `walkdir` | `2.5.1` | `Unlicense/MIT` | https://github.com/BurntSushi/walkdir |
+| 470 | `want` | `0.3.2` | `MIT` | https://github.com/seanmonstar/want |
+| 471 | `wasi` | `0.11.1+wasi-snapshot-preview1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | https://github.com/bytecodealliance/wasi |
+| 472 | `wasip2` | `1.0.4+wasi-0.2.12` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | https://github.com/bytecodealliance/wasi-rs |
+| 473 | `wasm-bindgen` | `0.2.130` | `MIT OR Apache-2.0` | https://github.com/wasm-bindgen/wasm-bindgen |
+| 474 | `wasm-bindgen-futures` | `0.4.80` | `MIT OR Apache-2.0` | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/futures |
+| 475 | `wasm-bindgen-macro` | `0.2.130` | `MIT OR Apache-2.0` | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro |
+| 476 | `wasm-bindgen-macro-support` | `0.2.130` | `MIT OR Apache-2.0` | https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support |
+| 477 | `wasm-bindgen-shared` | `0.2.130` | `MIT OR Apache-2.0` | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared |
+| 478 | `wasm-streams` | `0.4.2` | `MIT OR Apache-2.0` | https://github.com/MattiasBuelens/wasm-streams/ |
+| 479 | `web-sys` | `0.3.107` | `MIT OR Apache-2.0` | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys |
+| 480 | `web-time` | `1.1.0` | `MIT OR Apache-2.0` | https://github.com/daxpedda/web-time |
+| 481 | `web_atoms` | `0.3.0` | `MIT OR Apache-2.0` | https://github.com/servo/html5ever |
+| 482 | `webkit2gtk` | `2.0.2` | `MIT` | https://github.com/tauri-apps/webkit2gtk-rs |
+| 483 | `webkit2gtk-sys` | `2.0.2` | `MIT` | https://github.com/tauri-apps/webkit2gtk-rs |
+| 484 | `webpki-roots` | `1.0.12` | `CDLA-Permissive-2.0` | https://github.com/rustls/webpki-roots |
+| 485 | `webview2-com` | `0.39.1` | `MIT` | https://github.com/wravery/webview2-rs |
+| 486 | `webview2-com-macros` | `0.8.1` | `MIT` | https://github.com/wravery/webview2-rs |
+| 487 | `webview2-com-sys` | `0.39.1` | `MIT` | https://github.com/wravery/webview2-rs |
+| 488 | `weezl` | `0.1.12` | `MIT OR Apache-2.0` | https://github.com/image-rs/weezl |
+| 489 | `winapi` | `0.3.9` | `MIT/Apache-2.0` | https://github.com/retep998/winapi-rs |
+| 490 | `winapi-i686-pc-windows-gnu` | `0.4.0` | `MIT/Apache-2.0` | https://github.com/retep998/winapi-rs |
+| 491 | `winapi-util` | `0.1.11` | `Unlicense OR MIT` | https://github.com/BurntSushi/winapi-util |
+| 492 | `winapi-x86_64-pc-windows-gnu` | `0.4.0` | `MIT/Apache-2.0` | https://github.com/retep998/winapi-rs |
+| 493 | `windows` | `0.62.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 494 | `windows-collections` | `0.3.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 495 | `windows-core` | `0.62.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 496 | `windows-future` | `0.3.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 497 | `windows-implement` | `0.60.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 498 | `windows-interface` | `0.59.3` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 499 | `windows-link` | `0.2.1` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 500 | `windows-numerics` | `0.3.1` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 501 | `windows-result` | `0.4.1` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 502 | `windows-strings` | `0.5.1` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 503 | `windows-sys` | `0.45.0` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 504 | `windows-sys` | `0.52.0` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 505 | `windows-sys` | `0.61.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 506 | `windows-targets` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 507 | `windows-targets` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 508 | `windows-threading` | `0.2.1` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 509 | `windows-version` | `0.1.7` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 510 | `windows_aarch64_gnullvm` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 511 | `windows_aarch64_gnullvm` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 512 | `windows_aarch64_msvc` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 513 | `windows_aarch64_msvc` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 514 | `windows_i686_gnu` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 515 | `windows_i686_gnu` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 516 | `windows_i686_gnullvm` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 517 | `windows_i686_msvc` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 546 | `windows_i686_msvc` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 519 | `windows_x86_64_gnu` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 520 | `windows_x86_64_gnu` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 521 | `windows_x86_64_gnullvm` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 522 | `windows_x86_64_gnullvm` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 523 | `windows_x86_64_msvc` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 524 | `windows_x86_64_msvc` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| 525 | `winnow` | `0.5.40` | `MIT` | https://github.com/winnow-rs/winnow |
+| 526 | `winnow` | `1.0.5` | `MIT` | https://github.com/winnow-rs/winnow |
+| 527 | `winresource` | `0.1.34` | `MIT` | https://github.com/BenjaminRi/winresource |
+| 528 | `wit-bindgen` | `0.57.1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | https://github.com/bytecodealliance/wit-bindgen |
+| 529 | `wnaf` | `0.14.1` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/elliptic-curves |
+| 530 | `writeable` | `0.6.4` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
+| 560 | `wry` | `0.57.3` | `Apache-2.0 OR MIT` | https://github.com/tauri-apps/wry |
+| 532 | `x11` | `2.21.0` | `MIT` | https://github.com/AltF02/x11-rs.git |
+| 533 | `x11-dl` | `2.21.0` | `MIT` | https://github.com/AltF02/x11-rs.git |
+| 534 | `xmlwriter` | `0.1.0` | `MIT` | https://github.com/RazrFalcon/xmlwriter |
+| 535 | `yoke` | `0.8.4` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
+| 536 | `yoke-derive` | `0.8.4` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
+| 537 | `zerocopy` | `0.8.66` | `BSD-2-Clause OR Apache-2.0 OR MIT` | https://github.com/google/zerocopy |
+| 538 | `zerocopy-derive` | `0.8.66` | `BSD-2-Clause OR Apache-2.0 OR MIT` | https://github.com/google/zerocopy |
+| 539 | `zerofrom` | `0.1.8` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
+| 540 | `zerofrom-derive` | `0.1.8` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
+| 541 | `zeroize` | `1.9.2` | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/utils |
+| 542 | `zerotrie` | `0.2.5` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
+| 543 | `zerovec` | `0.11.9` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
+| 544 | `zerovec-derive` | `0.11.7` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
+| 545 | `zlib-rs` | `0.6.9` | `Zlib` | https://github.com/trifectatechfoundation/zlib-rs |
+| 546 | `zmij` | `1.0.23` | `MIT` | https://github.com/dtolnay/zmij |
 
 ## 4. Full License Texts
 

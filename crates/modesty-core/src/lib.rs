@@ -27,6 +27,7 @@ pub mod llama_engine;
 pub mod memory;
 pub mod orders;
 pub mod parallel_tools;
+pub mod pdf;
 pub mod peers;
 pub mod personas;
 pub mod project_work;

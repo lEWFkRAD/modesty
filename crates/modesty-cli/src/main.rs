@@ -2392,6 +2392,9 @@ fn main() -> Result<()> {
     if raw_args.get(1).map(String::as_str) == Some(modesty_core::ENGINE_GUARD_COMMAND) {
         std::process::exit(modesty_core::run_engine_guard(&raw_args[2..])?);
     }
+    if raw_args.get(1).map(String::as_str) == Some(modesty_core::pdf::PDF_TEXT_COMMAND) {
+        std::process::exit(modesty_core::pdf::run_pdf_text());
+    }
     if let Ok(program) = std::env::current_exe() {
         modesty_core::set_engine_guard_program(program);
     }

@@ -68,7 +68,7 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "read_file",
-                        "description": "Read a file or line range (transparently accelerated in-GPU by Basalt TIR when inside the workspace).",
+                        "description": "Read a text file or a PDF, whole or by line range (transparently accelerated in-GPU by Basalt TIR when inside the workspace).",
                         "parameters": {
                             "type": "object",
                             "properties": {
@@ -84,7 +84,7 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "search_files",
-                        "description": "Search workspace files by regex pattern or filename glob (transparently accelerated in-GPU by Basalt TIR).",
+                        "description": "Search files, also inside PDFs, by regex pattern or filename glob (transparently accelerated in-GPU by Basalt TIR).",
                         "parameters": {
                             "type": "object",
                             "properties": {

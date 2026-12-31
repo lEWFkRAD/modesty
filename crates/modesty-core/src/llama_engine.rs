@@ -545,7 +545,8 @@ pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static GUARD_PROGRAM: OnceLock<PathBuf> = OnceLock::new();
 
-/// Called once by the `modesty` program, which knows [`ENGINE_GUARD_COMMAND`].
+/// Called once by the `modesty` program, which knows [`ENGINE_GUARD_COMMAND`] and
+/// [`crate::pdf::PDF_TEXT_COMMAND`].
 pub fn set_engine_guard_program(program: PathBuf) {
     let _ = GUARD_PROGRAM.set(program);
 }

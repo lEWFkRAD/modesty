@@ -181,16 +181,27 @@ impl BuiltinToolExecutor {
             .and_then(|v| v.as_u64())
             .unwrap_or(200)
             .clamp(1, 500) as usize;
+        let path = full_path.clone();
         let read_res = tokio::task::spawn_blocking(move || {
-            if let Ok((Some(kind), _)) = crate::vision::picture_file(&full_path) {
+            if let Ok((Some(kind), _)) = crate::vision::picture_file(&path) {
                 return Err(std::io::Error::other(format!(
                     "this is a {kind} picture, not text; use view_image with the same path to see it"
                 )));
             }
-            read_file_lines_bounded(&full_path, offset, limit)
+            if crate::pdf::is_pdf(&path) {
+                return Ok(None);
+            }
+            read_file_lines_bounded(&path, offset, limit).map(Some)
         })
         .await
         .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+        let read_res = match read_res {
+            Ok(Some(text)) => Ok(text),
+            Ok(None) => crate::pdf::read(&full_path)
+                .await
+                .and_then(|text| number_lines_bounded(text.as_bytes(), offset, limit)),
+            Err(e) => Err(e),
+        };
         match read_res {
             Ok(out_buf) => EffectOutcome {
                 ok: true,
@@ -799,12 +810,18 @@ pub(crate) fn read_file_lines_bounded(
     offset: usize,
     limit: usize,
 ) -> std::io::Result<String> {
+    let file = std::fs::File::open(path)?;
+    number_lines_bounded(std::io::BufReader::new(file), offset, limit)
+}
+
+fn number_lines_bounded(
+    mut reader: impl std::io::BufRead,
+    offset: usize,
+    limit: usize,
+) -> std::io::Result<String> {
     use std::fmt::Write as _;
-    use std::io::{BufRead, BufReader};
     const MAX_LINE_BYTES: usize = 16 * 1024;
     const MAX_TOTAL_BYTES: usize = 512 * 1024;
-    let file = std::fs::File::open(path)?;
-    let mut reader = BufReader::new(file);
     let mut raw_buf = Vec::with_capacity(512);
     let mut out_buf = String::new();
     let mut total_lines = 0usize;
@@ -905,6 +922,55 @@ pub(crate) fn simple_glob_match(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
+/// Whether a file name passes a glob such as `*.pdf`, `docs/**/*.md`, `*.{pdf,txt}` or `!*.log`.
+/// Folders in the glob are not compared.
+pub(crate) fn glob_allows(glob: &str, name: &str) -> bool {
+    let (wanted, glob) = match glob.strip_prefix('!') {
+        Some(rest) => (false, rest),
+        None => (true, glob),
+    };
+    let glob = glob.rsplit('/').next().unwrap_or(glob);
+    let choices = glob
+        .split_once('{')
+        .and_then(|(before, rest)| Some((before, rest.split_once('}')?)));
+    let matched = match choices {
+        Some((before, (choices, after))) => choices
+            .split(',')
+            .any(|choice| simple_glob_match(&format!("{before}{choice}{after}"), name)),
+        None => simple_glob_match(glob, name),
+    };
+    matched == wanted
+}
+
+/// Finds a pattern where ripgrep does not search: in PDFs, and everywhere when it is missing.
+pub(crate) struct LineMatcher {
+    pattern: regex_lite::Regex,
+    /// The regex only knows upper and lower case of plain English letters.
+    lower: Option<String>,
+}
+
+impl LineMatcher {
+    pub(crate) fn new(pattern: &str, ignore_case: bool) -> Result<Self, regex_lite::Error> {
+        let build = |pattern: &str| {
+            regex_lite::RegexBuilder::new(pattern)
+                .case_insensitive(ignore_case)
+                .build()
+        };
+        Ok(Self {
+            pattern: build(pattern).or_else(|_| build(&regex_lite::escape(pattern)))?,
+            lower: ignore_case.then(|| pattern.to_lowercase()),
+        })
+    }
+
+    pub(crate) fn matches(&self, line: &str) -> bool {
+        self.pattern.is_match(line)
+            || self
+                .lower
+                .as_ref()
+                .is_some_and(|lower| line.to_lowercase().contains(lower))
+    }
+}
+
 pub(crate) fn should_skip_search_dir(name: &str) -> bool {
     matches!(
         name,
@@ -943,7 +1009,7 @@ pub(crate) fn walk_files_matching(
             if is_dir && should_skip_search_dir(&name_str) {
                 continue;
             }
-            if simple_glob_match(glob, &name_str) {
+            if glob_allows(glob, &name_str) {
                 out.push(path.to_string_lossy().to_string());
             }
             if is_dir {
@@ -957,7 +1023,7 @@ pub(crate) fn walk_files_matching(
             .file_name()
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
-        if simple_glob_match(glob, &name) {
+        if glob_allows(glob, &name) {
             out.push(root.to_string_lossy().to_string());
         }
         return out;
@@ -968,22 +1034,14 @@ pub(crate) fn walk_files_matching(
 
 pub(crate) fn walk_content_matching(
     root: &Path,
-    pattern: &str,
+    matcher: &LineMatcher,
     glob: Option<&str>,
-    ignore_case: bool,
     max_hits: usize,
 ) -> Vec<String> {
     const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
-    let needle_lower = if ignore_case {
-        pattern.to_lowercase()
-    } else {
-        String::new()
-    };
     struct SearchQuery<'a> {
-        pattern: &'a str,
-        needle_lower: &'a str,
+        matcher: &'a LineMatcher,
         glob: Option<&'a str>,
-        ignore_case: bool,
         max_hits: usize,
     }
     fn scan_file(path: &Path, query: &SearchQuery<'_>, out: &mut Vec<String>) {
@@ -999,8 +1057,8 @@ pub(crate) fn walk_content_matching(
         let Ok(bytes) = std::fs::read(path) else {
             return;
         };
-        if bytes.iter().take(4096).any(|&b| b == 0) {
-            return; // skip binary files
+        if bytes.iter().take(4096).any(|&b| b == 0) || bytes.starts_with(b"%PDF-") {
+            return; // skip binary files; PDFs are searched by `crate::pdf`
         }
         let text = String::from_utf8_lossy(&bytes);
         let disp = path.to_string_lossy();
@@ -1008,12 +1066,7 @@ pub(crate) fn walk_content_matching(
             if out.len() >= query.max_hits {
                 break;
             }
-            let matched = if query.ignore_case {
-                line.to_lowercase().contains(query.needle_lower)
-            } else {
-                line.contains(query.pattern)
-            };
-            if matched {
+            if query.matcher.matches(line) {
                 let clipped: String = line.chars().take(400).collect();
                 out.push(format!("{disp}:{}:{clipped}", idx + 1));
             }
@@ -1041,7 +1094,7 @@ pub(crate) fn walk_content_matching(
                 continue;
             }
             if let Some(g) = query.glob {
-                if !simple_glob_match(g, &name_str) {
+                if !glob_allows(g, &name_str) {
                     continue;
                 }
             }
@@ -1049,10 +1102,8 @@ pub(crate) fn walk_content_matching(
         }
     }
     let query = SearchQuery {
-        pattern,
-        needle_lower: &needle_lower,
+        matcher,
         glob,
-        ignore_case,
         max_hits,
     };
     let mut out = Vec::new();
@@ -1085,6 +1136,34 @@ pub(crate) async fn run_search_files_cross_platform(
         return Ok(hits.join("\n"));
     }
 
+    let matcher = LineMatcher::new(&pattern, ignore_case).map_err(std::io::Error::other)?;
+    let (texts, pdfs) = tokio::join!(
+        search_texts(&full_path, &pattern, glob_arg.clone(), ignore_case),
+        crate::pdf::search(full_path.clone(), &matcher, glob_arg.clone()),
+    );
+    let mut hits = match texts {
+        Ok(hits) => hits,
+        // What the PDFs gave is still worth having.
+        Err(e) if !pdfs.is_empty() => vec![format!("[{e}]")],
+        Err(e) => return Err(e),
+    };
+    hits.truncate(MAX_SEARCH_HITS - pdfs.len().min(MAX_SEARCH_HITS));
+    hits.extend(pdfs);
+    Ok(hits.join("\n"))
+}
+
+const MAX_SEARCH_HITS: usize = 120;
+
+/// Everything but PDFs.
+async fn search_texts(
+    root: &Path,
+    pattern: &str,
+    glob: Option<String>,
+    ignore_case: bool,
+) -> std::io::Result<Vec<String>> {
+    if crate::pdf::is_pdf(root) {
+        return Ok(Vec::new());
+    }
     let mut c = tokio::process::Command::new("rg");
     c.arg("-n")
         .arg("--no-heading")
@@ -1098,10 +1177,12 @@ pub(crate) async fn run_search_files_cross_platform(
     if ignore_case {
         c.arg("-i");
     }
-    if let Some(ref g) = glob_arg {
+    if let Some(ref g) = glob {
         c.arg("-g").arg(g);
     }
-    c.arg("-e").arg(&pattern).arg(&full_path).kill_on_drop(true);
+    // After the other globs, because the last one that fits decides.
+    c.arg("-g").arg("!*.[pP][dD][fF]");
+    c.arg("-e").arg(pattern).arg(root).kill_on_drop(true);
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -1110,17 +1191,18 @@ pub(crate) async fn run_search_files_cross_platform(
     match tokio::time::timeout(std::time::Duration::from_secs(25), c.output()).await {
         Ok(Ok(o)) => Ok(String::from_utf8_lossy(&o.stdout)
             .lines()
-            .take(120)
-            .collect::<Vec<_>>()
-            .join("\n")),
+            .take(MAX_SEARCH_HITS)
+            .map(str::to_string)
+            .collect()),
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
             // Ripgrep is not installed on this workstation; run bounded pure-Rust search.
-            let hits = tokio::task::spawn_blocking(move || {
-                walk_content_matching(&full_path, &pattern, glob_arg.as_deref(), ignore_case, 120)
+            let matcher = LineMatcher::new(pattern, ignore_case).map_err(std::io::Error::other)?;
+            let root = root.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                walk_content_matching(&root, &matcher, glob.as_deref(), MAX_SEARCH_HITS)
             })
             .await
-            .map_err(|err| std::io::Error::other(err.to_string()))?;
-            Ok(hits.join("\n"))
+            .map_err(|err| std::io::Error::other(err.to_string()))
         }
         Ok(Err(e)) => Err(e),
         Err(_) => Err(std::io::Error::new(
@@ -1468,5 +1550,42 @@ for line in sys.stdin:
             "unexpected tail: {:?}",
             &capped_out[capped_out.len().saturating_sub(120)..]
         );
+    }
+
+    #[test]
+    fn globs_with_folders_choices_and_a_not_are_understood() {
+        for (glob, name, allowed) in [
+            ("*.pdf", "Lease.PDF", true),
+            ("docs/**/*.md", "a.md", true),
+            ("**/*.{pdf,txt}", "a.txt", true),
+            ("*.{pdf,txt}", "a.rs", false),
+            ("!*.log", "a.log", false),
+            ("!*.log", "a.txt", true),
+            ("{broken", "{broken", true),
+        ] {
+            assert_eq!(glob_allows(glob, name), allowed, "{glob} {name}");
+        }
+    }
+
+    #[test]
+    fn a_search_without_ripgrep_knows_patterns_too() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("a.txt"),
+            "Cordless drill\nÜber uns\nmain(x)\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("raw.pdf"), "%PDF-1.4\ndrill\n").unwrap();
+        let hits = |pattern: &str, ignore_case: bool| {
+            let matcher = LineMatcher::new(pattern, ignore_case).unwrap();
+            walk_content_matching(dir.path(), &matcher, None, 120)
+        };
+        let [drill] = hits(r"saw|dr\w+l$", false).try_into().unwrap();
+        assert!(drill.ends_with("a.txt:1:Cordless drill"));
+        assert_eq!(hits("DRILL", false).len(), 0);
+        assert_eq!(hits("DRILL", true).len(), 1);
+        assert_eq!(hits("über", true).len(), 1);
+        // Not a pattern: taken as it stands.
+        assert_eq!(hits("main(", false).len(), 1);
     }
 }

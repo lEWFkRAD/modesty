@@ -1583,6 +1583,59 @@ async fn chat_sse_client_disconnect_preserves_active_turn() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// Voice and the phone app wait only a few seconds for the answer to an approval.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_approved_action_is_recorded_after_the_approving_app_hangs_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = ModestyConfig {
+        data_dir: dir.path().join("data").display().to_string(),
+        cwd: dir.path().display().to_string(),
+        ..Default::default()
+    };
+    let rt = ModestyRuntime::init(cfg, modesty_secrets::SecretVault::in_memory()).unwrap();
+    let sid = rt.create_session().await;
+    let pending = rt.effects.queue_approval_for_tool(
+        &sid,
+        modesty_effects::EffectRequest::ExecCommand {
+            command: "sleep 1; echo finished".into(),
+            cwd: None,
+            timeout_secs: Some(30),
+        },
+        Some("call_1".into()),
+        Some("terminal".into()),
+    );
+    let app = build_router(Arc::clone(&rt));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let gateway = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let answer = reqwest::Client::new()
+        .post(format!("http://{addr}/api/approvals/{}/decide", pending.id))
+        .json(&json!({ "approve": true }))
+        .timeout(Duration::from_millis(300))
+        .send()
+        .await;
+    assert!(answer.is_err_and(|e| e.is_timeout()));
+
+    let mut result = None;
+    for _ in 0..100 {
+        let messages = rt.sessions.get_messages(&sid).await.unwrap();
+        result = messages.into_iter().find(|m| m.role == "tool");
+        if result.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let result = result.expect("the chat keeps what the action did");
+    assert!(result.content.contains("finished"), "{}", result.content);
+    let audit = rt.effects.audit_recent(1).unwrap().remove(0);
+    assert_eq!((audit.decision.as_str(), audit.ok), ("approved", true));
+    gateway.abort();
+}
+
 #[tokio::test]
 async fn gateway_enforces_per_route_json_body_limit() {
     let tmp = std::env::temp_dir().join(format!("modesty-body-limit-{}", uuid::Uuid::new_v4()));

@@ -29,6 +29,15 @@ _EXTRA_KEYS = {
 }
 
 
+def wait_checked(seconds: float, check: Callable[[], None] | None = None) -> None:
+    """Sleep, but let `check` end the wait early by raising."""
+    end = time.monotonic() + seconds
+    while (left := end - time.monotonic()) > 0:
+        if check is not None:
+            check()
+        time.sleep(min(left, 0.02))
+
+
 class GnomeWindows:
     """Every normal window on the current workspace, X11 or Wayland, bottom to top."""
 
@@ -162,7 +171,9 @@ class UinputDesktopInput:
             self._windows.invalidate()
             return (time.perf_counter() - t0) * 1000.0
 
-    def hold(self, x: int, y: int, button: str = "left", ms: int = 500) -> float:
+    def hold(
+        self, x: int, y: int, button: str = "left", ms: int = 500, check: Callable[[], None] | None = None
+    ) -> float:
         if button != "left":
             raise RuntimeError("only the left button can be held on this desktop")
         with self._lock:
@@ -171,12 +182,14 @@ class UinputDesktopInput:
             try:
                 if not self.pointer.set_left_button(True):
                     raise RuntimeError(f"hold failed: {self.pointer.error}")
-                time.sleep(max(0.05, min(int(ms), 5000) / 1000.0))
+                wait_checked(max(0.05, min(int(ms), 5000) / 1000.0), check)
             finally:
                 self.pointer.set_left_button(False)
             return (time.perf_counter() - t0) * 1000.0
 
-    def drag(self, x1: int, y1: int, x2: int, y2: int, steps: int = 24) -> float:
+    def drag(
+        self, x1: int, y1: int, x2: int, y2: int, steps: int = 24, check: Callable[[], None] | None = None
+    ) -> float:
         with self._lock:
             t0 = time.perf_counter()
             w, h = self._size()
@@ -186,6 +199,8 @@ class UinputDesktopInput:
                     raise RuntimeError(f"drag failed: {self.pointer.error}")
                 time.sleep(0.03)
                 for i in range(1, steps + 1):
+                    if check is not None:
+                        check()
                     f = i / steps
                     self.pointer.move((x1 + (x2 - x1) * f + 0.5) / w, (y1 + (y2 - y1) * f + 0.5) / h, deadzone=0.0)
                     time.sleep(0.008)
@@ -194,25 +209,27 @@ class UinputDesktopInput:
                 self.pointer.set_left_button(False)
             return (time.perf_counter() - t0) * 1000.0
 
-    def scroll(self, x: int, y: int, ticks: int) -> float:
+    def scroll(self, x: int, y: int, ticks: int, check: Callable[[], None] | None = None) -> float:
         with self._lock:
             t0 = time.perf_counter()
             self._goto(x, y)
             step = 1 if ticks > 0 else -1
             for _ in range(min(abs(int(ticks)), 30)):
+                if check is not None:
+                    check()
                 if not self.wheel.scroll_hires(120 * step):
                     raise RuntimeError(f"scroll failed: {self.wheel.error}")
                 time.sleep(0.004)
             return (time.perf_counter() - t0) * 1000.0
 
-    def type_text(self, text: str) -> float:
+    def type_text(self, text: str, check: Callable[[str], None] | None = None) -> float:
         with self._lock:
             self.prepare()
             t0 = time.perf_counter()
             missing = sorted({c for c in text if c.lower() not in self.keyboard._CHAR_MAP})
             if missing:  # check first: half a sentence is worse than none
                 raise RuntimeError(f"can't type {' '.join(missing[:8])!r} with a US keyboard")
-            if self.keyboard.type_text(text) != len(text):
+            if self.keyboard.type_text(text, check) != len(text):
                 raise RuntimeError(f"typing stopped early: {self.keyboard.error}")
             return (time.perf_counter() - t0) * 1000.0
 

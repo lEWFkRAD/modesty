@@ -1174,9 +1174,14 @@ pub(crate) async fn api_decide(
     Json(body): Json<DecideRequest>,
 ) -> Result<Json<EffectOutcome>, (axum::http::StatusCode, String)> {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    match rt.decide_approval(&id, body.approve, tx).await {
-        Ok(outcome) => Ok(Json(outcome)),
-        Err(e) => Err((axum::http::StatusCode::BAD_REQUEST, e.to_string())),
+    // In a task of its own: an approved action is carried out and recorded even if the app that
+    // sent the answer hangs up. Without that it would end halfway, with nothing in the chat.
+    let decided =
+        tokio::spawn(async move { rt.decide_approval(&id, body.approve, tx).await }).await;
+    match decided {
+        Ok(Ok(outcome)) => Ok(Json(outcome)),
+        Ok(Err(e)) => Err((axum::http::StatusCode::BAD_REQUEST, e.to_string())),
+        Err(e) => Err((axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
     }
 }
 

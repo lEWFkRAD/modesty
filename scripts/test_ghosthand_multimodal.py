@@ -135,7 +135,6 @@ class TestDaemonDeicticAndDownscale(unittest.TestCase):
         rt.height = 1080
         rt._prewarm_lock = daemon.threading.Lock()
         rt._pointer_lock = daemon.threading.Lock()
-        rt._cancel_requested = daemon.threading.Event()
         rt._drag_anchor = None
         rt._recent_context = []
         rt._prewarm_cache = {
@@ -514,7 +513,6 @@ class TestSightAndReflexUpgrades(unittest.TestCase):
 
         # Verify trigger_takeover increments both cancel_seq and takeover_seq and writes clear=True
         fake = object.__new__(daemon.UnifiedGhosthand)
-        fake._cancel_requested = threading.Event()
         fake._cancel_seq = 0
         fake._takeover_seq = 0
         fake._coach_lock = threading.Lock()
@@ -524,7 +522,6 @@ class TestSightAndReflexUpgrades(unittest.TestCase):
         self.assertTrue(out["takeover"])
         self.assertEqual(out["takeover_seq"], 1)
         self.assertEqual(out["cancel_seq"], 1)
-        self.assertTrue(fake._cancel_requested.is_set())
         saved = json.loads(Path("/tmp/test_ghosthand_coach_clear.json").read_text(encoding="utf-8"))
         self.assertTrue(saved["clear"])
         Path("/tmp/test_ghosthand_coach_clear.json").unlink(missing_ok=True)

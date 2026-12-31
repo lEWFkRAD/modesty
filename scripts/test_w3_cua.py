@@ -2,6 +2,7 @@
 """Wave 3 hardening tests: Ghosthand auth/CORS//launch + client wiring + browser_upload policy."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import stat
@@ -53,6 +54,9 @@ class _FakeRuntime:
 
     def list_windows(self, workspace):
         return []
+
+    def action_scope(self, caller_gone=None, *, must_name_window=False):
+        return contextlib.nullcontext()
 
     def update_pointer(self, body):
         return {"ok": True, "pointer": {"snapped": None}}

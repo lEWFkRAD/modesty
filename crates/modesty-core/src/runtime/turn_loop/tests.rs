@@ -5484,3 +5484,148 @@ mod added_message_tests {
         assert_eq!(chat.add("after the turn"), Added::NoTurn);
     }
 }
+
+/// Stop also ends an action that runs because the user approved it.
+mod approved_action_tests {
+    use super::support::*;
+    use crate::runtime::turn_loop::tests::turn_loop_transport_tests::{
+        text_completion, InMemoryTransport, ScriptedResponse,
+    };
+    use modesty_effects::{EffectOutcome, EffectRequest};
+    use modesty_plugins::{McpClient, McpHttpClient, PluginToolDef};
+    use modesty_secrets::SecretVault;
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+
+    type Decision = tokio::task::JoinHandle<anyhow::Result<EffectOutcome>>;
+
+    async fn chat() -> (
+        tempfile::TempDir,
+        Arc<ModestyRuntime>,
+        String,
+        Arc<InMemoryTransport>,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = ModestyRuntime::init(test_config(&dir, "off"), SecretVault::in_memory()).unwrap();
+        let model = Arc::new(InMemoryTransport::new(vec![ScriptedResponse::ok(
+            text_completion("It goes on.", ""),
+        )]));
+        rt.basalt.set_transport_override(Some(model.clone()));
+        let sid = rt.create_session().await;
+        (dir, rt, sid, model)
+    }
+
+    /// The user clicks Approve.
+    fn approve(rt: &Arc<ModestyRuntime>, sid: &str, req: EffectRequest) -> Decision {
+        let pending = rt.effects.queue_approval_for_tool(
+            sid,
+            req,
+            Some("call_1".into()),
+            Some("the_tool".into()),
+        );
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let rt = Arc::clone(rt);
+        tokio::spawn(async move { rt.decide_and_continue(&pending.id, true, tx).await })
+    }
+
+    async fn assert_stopped_and_recorded(rt: &ModestyRuntime, sid: &str, decision: Decision) {
+        let outcome = tokio::time::timeout(Duration::from_secs(2), decision)
+            .await
+            .expect("Stop ends the action at once")
+            .unwrap()
+            .unwrap();
+        assert_eq!((outcome.ok, outcome.status.as_str()), (false, "cancelled"));
+        assert!(rt.active_session_ids().is_empty());
+        let last = rt.sessions.get_messages(sid).await.unwrap().pop().unwrap();
+        assert_eq!(last.role, "tool");
+        assert_eq!(last.tool_call_id.as_deref(), Some("call_1"));
+        assert!(last.content.contains("stopped by the user"));
+        let audit = rt.effects.audit_recent(1).unwrap().remove(0);
+        assert_eq!((audit.decision.as_str(), audit.ok), ("approved", false));
+        assert_eq!(audit.id, outcome.audit_id);
+    }
+
+    #[tokio::test]
+    async fn stop_hangs_up_on_a_plugin_that_is_still_typing() {
+        let (_dir, rt, sid, model) = chat().await;
+        // Takes the call and never answers, as Ghosthand does while it types.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        rt.plugins.lock().await.register_connected(
+            "hand".into(),
+            McpClient::Http(McpHttpClient::new("hand".into(), url, Default::default())),
+            vec![PluginToolDef {
+                plugin: "hand".into(),
+                name: "type".into(),
+                qualified_name: "mcp__hand__type".into(),
+                description: String::new(),
+                input_schema: json!({"type": "object"}),
+                read_only: false,
+            }],
+        );
+        let decision = approve(
+            &rt,
+            &sid,
+            EffectRequest::PluginTool {
+                plugin: "hand".into(),
+                tool: "type".into(),
+                args: json!({"text": "a long letter"}),
+                read_only: false,
+            },
+        );
+        let (mut sock, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("the plugin gets the call")
+            .unwrap();
+        let mut buf = vec![0u8; 8192];
+        assert!(sock.read(&mut buf).await.unwrap() > 0);
+        assert_eq!(rt.active_session_ids(), [sid.as_str()]);
+
+        assert!(rt.cancel_active_turn(&sid));
+        assert_stopped_and_recorded(&rt, &sid, decision).await;
+        let hung_up = tokio::time::timeout(Duration::from_secs(2), async {
+            while !matches!(sock.read(&mut buf).await, Ok(0) | Err(_)) {}
+        });
+        assert!(
+            hung_up.await.is_ok(),
+            "the plugin must see the caller leave"
+        );
+        assert!(
+            model.recorded.lock().unwrap().is_empty(),
+            "the chat must not go on by itself after Stop"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_ends_an_approved_command_but_a_new_message_does_not() {
+        let (dir, rt, sid, _model) = chat().await;
+        let decision = approve(
+            &rt,
+            &sid,
+            EffectRequest::ExecCommand {
+                command: "touch started.txt; sleep 3; touch late.txt".into(),
+                cwd: Some(dir.path().display().to_string()),
+                timeout_secs: Some(30),
+            },
+        );
+        for _ in 0..200 {
+            if dir.path().join("started.txt").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(dir.path().join("started.txt").exists());
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid, "how is it going?", tx).await.unwrap();
+        assert!(!decision.is_finished());
+
+        assert!(rt.cancel_active_turn(&sid));
+        assert_stopped_and_recorded(&rt, &sid, decision).await;
+        tokio::time::sleep(Duration::from_millis(3500)).await;
+        assert!(
+            !dir.path().join("late.txt").exists(),
+            "the command still ran"
+        );
+    }
+}

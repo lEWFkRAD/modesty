@@ -12,6 +12,7 @@ import struct
 import subprocess
 import threading
 import time
+from typing import Callable
 
 from .ipc import resolve_graphical_env
 
@@ -446,7 +447,8 @@ class UinputKeyboard:
                 self.error = str(err)
                 return False
 
-    def type_text(self, text: str) -> int:
+    def type_text(self, text: str, check: Callable[[str], None] | None = None) -> int:
+        """`check` runs before each character. What it raises ends the typing there."""
         if not text:
             return 0
         with self._lock:
@@ -456,6 +458,8 @@ class UinputKeyboard:
             typed = 0
             try:
                 for ch in text:
+                    if check is not None:
+                        check(ch)
                     if "A" <= ch <= "Z":
                         kc, _ = self._CHAR_MAP[ch.lower()]
                         self._tap(fd, kc, shift=True)

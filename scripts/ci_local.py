@@ -63,6 +63,7 @@ SCRIPT_TEST_MODULES = [
     "test_ghosthand_routines",
     "test_ghosthand_followup",
     "test_ghosthand_desktop",
+    "test_ghosthand_stop",
     "test_w3_cua",
     "connectors.test_connectors",
 ]

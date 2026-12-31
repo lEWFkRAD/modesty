@@ -10,9 +10,19 @@ use super::tool_waves::effect_detail;
 use crate::checkpoints::CheckpointInfo;
 use crate::events::StreamEvent;
 use crate::memory::offload_large_tool_output;
-use crate::runtime::ModestyRuntime;
+use crate::runtime::{wait_turn_cancelled, ModestyRuntime};
 use crate::scopes::{enforce_scope_for_effect, enforce_scope_path_for_def};
 use crate::store::ChatMessage;
+
+const STOPPED: &str = "[stopped by the user while it ran. Part of it may have been done. Do not run it again unless the user asks for it.]";
+
+/// What came of an answered approval.
+struct Decided {
+    session_id: String,
+    outcome: EffectOutcome,
+    /// The user pressed Stop while the action ran, so the chat must not go on by itself.
+    stopped: bool,
+}
 
 impl ModestyRuntime {
     pub async fn decide_approval(
@@ -21,8 +31,8 @@ impl ModestyRuntime {
         approve: bool,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<EffectOutcome> {
-        let (_sid, outcome) = self.decide_approval_inner(approval_id, approve, tx).await?;
-        Ok(outcome)
+        let decided = self.decide_approval_inner(approval_id, approve, tx).await?;
+        Ok(decided.outcome)
     }
 
     pub async fn decide_and_continue(
@@ -31,13 +41,14 @@ impl ModestyRuntime {
         approve: bool,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<EffectOutcome> {
-        let (session_id, outcome) = self
+        let decided = self
             .decide_approval_inner(approval_id, approve, tx.clone())
             .await?;
-        if !self.effects.has_pending_for_session(&session_id) {
-            self.continue_turn(&session_id, tx).await?;
+        let session_id = &decided.session_id;
+        if !decided.stopped && !self.effects.has_pending_for_session(session_id) {
+            self.continue_turn(session_id, tx).await?;
         }
-        Ok(outcome)
+        Ok(decided.outcome)
     }
 
     async fn decide_approval_inner(
@@ -45,7 +56,7 @@ impl ModestyRuntime {
         approval_id: &str,
         approve: bool,
         tx: UnboundedSender<StreamEvent>,
-    ) -> Result<(String, EffectOutcome)> {
+    ) -> Result<Decided> {
         let pending = self
             .effects
             .take_pending(approval_id)
@@ -55,6 +66,8 @@ impl ModestyRuntime {
             .clone()
             .unwrap_or_else(|| pending.request.kind_name().to_string());
         let sid = pending.session_id.clone();
+        let (_running, mut stop) = self.begin_approved_action(&sid);
+        let mut stopped = false;
         let active_scope = self.resolve_scope(Some(&sid)).await?;
         let mut created_cp: Option<CheckpointInfo> = None;
         let mut outcome = if approve {
@@ -92,15 +105,34 @@ impl ModestyRuntime {
                         created_cp = Some(cp);
                     }
                 }
-                let mut out = self
-                    .execute_effect_with_plugins(
+                let ran = tokio::select! {
+                    biased;
+                    _ = wait_turn_cancelled(&mut stop) => None,
+                    out = self.execute_effect_with_plugins(
                         &sid,
                         &pending.request,
                         "approved",
                         active_scope.as_ref(),
                         None,
-                    )
-                    .await;
+                    ) => Some(out),
+                };
+                stopped = ran.is_none();
+                let mut out = ran.unwrap_or_else(|| {
+                    let kind = pending.request.kind_name();
+                    let summary = if active_scope.as_ref().is_some_and(|s| s.no_rsi_export) {
+                        format!("{kind} (redacted: private scope)")
+                    } else {
+                        pending.summary.clone()
+                    };
+                    EffectOutcome {
+                        ok: false,
+                        status: "cancelled".to_string(),
+                        output: STOPPED.to_string(),
+                        audit_id: self
+                            .effects
+                            .record_custom_audit(&sid, kind, &summary, "approved", false, STOPPED),
+                    }
+                });
                 let target_path = match &pending.request {
                     EffectRequest::WriteFile { path, .. }
                     | EffectRequest::EditFile { path, .. } => Some(path.as_str()),
@@ -177,6 +209,10 @@ impl ModestyRuntime {
                 label: cp.label,
             });
         }
-        Ok((sid, outcome))
+        Ok(Decided {
+            session_id: sid,
+            outcome,
+            stopped,
+        })
     }
 }

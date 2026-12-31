@@ -8,6 +8,9 @@ Provides two opt-in, zero-overhead admission gates for `cua_observe` / `cua_do`:
   2. `BoundedIdempotencyStore`: thread-safe reserve/join/replay store keyed by
      `idempotency_key` + canonical request hash so retries after timeouts never
      double-click or double-submit mutations.
+
+And one gate that is always on, `ActionScope`: ends a request's clicks and typing when someone asks
+for a stop or when the program that sent the request hangs up.
 """
 from __future__ import annotations
 
@@ -25,6 +28,35 @@ try:
     import numpy as np
 except Exception:  # pragma: no cover - numpy is always installed on host
     np = None  # type: ignore[assignment]
+
+
+class InputStopped(RuntimeError):
+    """The rest of a request's input must not be sent."""
+
+
+class ActionScope:
+    """What one request may still do on the screen."""
+
+    def __init__(
+        self,
+        stop_seq: Callable[[], int],
+        caller_gone: Callable[[], bool] | None = None,
+        *,
+        must_name_window: bool = False,
+    ) -> None:
+        self._stop_seq = stop_seq
+        self._started_at = stop_seq()
+        self._caller_gone = caller_gone
+        # An agent's action can wait for an approval, and the window in front may be another one by then.
+        self.must_name_window = must_name_window
+        self.window: dict[str, Any] | None = None  # the one this request brought to the front
+
+    def check(self, _ch: str = "") -> None:
+        """Raises once nothing more may be sent. Typing passes the next character, which does not matter here."""
+        if self._stop_seq() != self._started_at:
+            raise InputStopped("the user stopped Ghosthand. Do not try again unless they ask for it")
+        if self._caller_gone is not None and self._caller_gone():
+            raise InputStopped("the program that asked for this hung up")
 
 
 def _frame_thumb(bgr: Any, target_w: int = 64, target_h: int = 36) -> Any:

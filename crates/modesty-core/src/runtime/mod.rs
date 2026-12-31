@@ -847,6 +847,8 @@ pub(crate) struct SessionTurnControl {
     pub(crate) turn_lock: Arc<Mutex<()>>,
     pub(crate) active_cancel: std::sync::Mutex<Option<(u64, tokio::sync::watch::Sender<bool>)>>,
     pub(crate) active_telemetry: std::sync::Mutex<Option<(u64, ActiveTurnTelemetry)>>,
+    /// Approved actions under way. They run outside a turn: Stop ends them, a new message does not.
+    approved_actions: std::sync::Mutex<Vec<(u64, tokio::sync::watch::Sender<bool>)>>,
     pub(crate) added: added_messages::AddedMessages,
 }
 
@@ -856,6 +858,7 @@ impl SessionTurnControl {
             turn_lock: Arc::new(Mutex::new(())),
             active_cancel: std::sync::Mutex::new(None),
             active_telemetry: std::sync::Mutex::new(None),
+            approved_actions: std::sync::Mutex::new(Vec::new()),
             added: added_messages::AddedMessages::new(),
         }
     }
@@ -868,6 +871,22 @@ impl SessionTurnControl {
         } else {
             false
         }
+    }
+
+    fn approved_actions(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Vec<(u64, tokio::sync::watch::Sender<bool>)>> {
+        self.approved_actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn stop_approved_actions(&self) -> bool {
+        let running = self.approved_actions();
+        for (_, stop) in running.iter() {
+            let _ = stop.send(true);
+        }
+        !running.is_empty()
     }
 
     pub(crate) fn update_telemetry(&self, seq: u64, snapshot: ActiveTurnTelemetry) {
@@ -911,6 +930,20 @@ impl Drop for ActiveTurnGuard {
         if t.as_ref().map(|(s, _)| *s) == Some(self.seq) {
             *t = None;
         }
+    }
+}
+
+/// Keeps an approved action within reach of Stop for as long as it lives.
+pub(crate) struct ApprovedActionGuard {
+    ctrl: Arc<SessionTurnControl>,
+    seq: u64,
+}
+
+impl Drop for ApprovedActionGuard {
+    fn drop(&mut self) {
+        self.ctrl
+            .approved_actions()
+            .retain(|(seq, _)| *seq != self.seq);
     }
 }
 
@@ -1534,16 +1567,34 @@ impl ModestyRuntime {
         ctrl
     }
 
-    /// Signal cancellation of any currently running turn (and any pending `ask_user` prompt)
-    /// for `session_id`.
+    /// Register an approved action of `session_id`, so that `cancel_active_turn` can end it.
+    pub(crate) fn begin_approved_action(
+        &self,
+        session_id: &str,
+    ) -> (ApprovedActionGuard, tokio::sync::watch::Receiver<bool>) {
+        let ctrl = self.session_turn_control(session_id);
+        let seq = self
+            .turn_seq_counter
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        ctrl.approved_actions().push((seq, stop_tx));
+        (ApprovedActionGuard { ctrl, seq }, stop_rx)
+    }
+
+    /// Signal cancellation of any currently running turn, any approved action and any pending
+    /// `ask_user` prompt for `session_id`.
     pub fn cancel_active_turn(&self, session_id: &str) -> bool {
         let asks_cancelled = self.cancel_session_asks(session_id) > 0;
         let ctrl = {
             let map = self.session_turns.lock().unwrap_or_else(|e| e.into_inner());
             map.get(session_id).cloned()
         };
-        let turn_cancelled = ctrl.map(|c| c.signal_cancel()).unwrap_or(false);
-        asks_cancelled || turn_cancelled
+        let Some(ctrl) = ctrl else {
+            return asks_cancelled;
+        };
+        let turn_cancelled = ctrl.signal_cancel();
+        let action_stopped = ctrl.stop_approved_actions();
+        asks_cancelled || turn_cancelled || action_stopped
     }
 
     /// Delete a chat with the records of its subagents, and end what still works for it: its
@@ -1566,7 +1617,8 @@ impl ModestyRuntime {
         Ok(deleted)
     }
 
-    /// Return the list of session IDs that currently have an active turn running in memory.
+    /// Return the list of session IDs that currently have an active turn or an approved action
+    /// running in memory.
     pub fn active_session_ids(&self) -> Vec<String> {
         let map = self.session_turns.lock().unwrap_or_else(|e| e.into_inner());
         let mut active = Vec::new();
@@ -1576,7 +1628,7 @@ impl ModestyRuntime {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .is_some();
-            if is_active {
+            if is_active || !ctrl.approved_actions().is_empty() {
                 active.push(sid.clone());
             }
         }

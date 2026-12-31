@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import ctypes
 import gc
 import getpass
@@ -42,7 +43,7 @@ import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import numpy as np
 import torch
@@ -58,9 +59,11 @@ from ghosthand_common import (
     default_token_path as _default_token_path,
     load_ghosthand_token as load_ghosthand_auth_token,
 )
-from ghosthand_desktop import GnomeWindows, UinputDesktopInput, screen_offset
+from ghosthand_desktop import GnomeWindows, UinputDesktopInput, screen_offset, wait_checked
 from ghosthand_guards import (
+    ActionScope,
     BoundedIdempotencyStore,
+    InputStopped,
     ObservationStateStore,
     canonical_request_hash,
 )
@@ -360,31 +363,39 @@ class DirectXTestInput:
             self._x11.XSync(dpy, 0)
             return (time.perf_counter() - t0) * 1000.0
 
-    def drag(self, x1: int, y1: int, x2: int, y2: int, steps: int = 12) -> float:
+    def drag(
+        self, x1: int, y1: int, x2: int, y2: int, steps: int = 12, check: Callable[[], None] | None = None
+    ) -> float:
         with self._lock:
             dpy, _ = self._ensure()
             t0 = time.perf_counter()
             self._xtst.XTestFakeMotionEvent(dpy, -1, int(x1), int(y1), 0)
             self._xtst.XTestFakeButtonEvent(dpy, 1, 1, 0)
             self._x11.XFlush(dpy)
-            for i in range(1, max(2, steps) + 1):
-                f = i / float(max(2, steps))
-                mx = int(round(x1 + (x2 - x1) * f))
-                my = int(round(y1 + (y2 - y1) * f))
-                self._xtst.XTestFakeMotionEvent(dpy, -1, mx, my, 0)
-                self._x11.XFlush(dpy)
-                time.sleep(0.004)
-            self._xtst.XTestFakeButtonEvent(dpy, 1, 0, 0)
-            self._x11.XSync(dpy, 0)
+            try:
+                for i in range(1, max(2, steps) + 1):
+                    if check is not None:
+                        check()
+                    f = i / float(max(2, steps))
+                    mx = int(round(x1 + (x2 - x1) * f))
+                    my = int(round(y1 + (y2 - y1) * f))
+                    self._xtst.XTestFakeMotionEvent(dpy, -1, mx, my, 0)
+                    self._x11.XFlush(dpy)
+                    time.sleep(0.004)
+            finally:
+                self._xtst.XTestFakeButtonEvent(dpy, 1, 0, 0)
+                self._x11.XSync(dpy, 0)
             return (time.perf_counter() - t0) * 1000.0
 
-    def scroll(self, x: int, y: int, ticks: int) -> float:
+    def scroll(self, x: int, y: int, ticks: int, check: Callable[[], None] | None = None) -> float:
         btn = 4 if ticks > 0 else 5
         with self._lock:
             dpy, _ = self._ensure()
             t0 = time.perf_counter()
             self._xtst.XTestFakeMotionEvent(dpy, -1, int(x), int(y), 0)
             for _ in range(min(abs(int(ticks)), 30)):
+                if check is not None:
+                    check()
                 self._xtst.XTestFakeButtonEvent(dpy, btn, 1, 0)
                 self._xtst.XTestFakeButtonEvent(dpy, btn, 0, 0)
             self._x11.XSync(dpy, 0)
@@ -399,7 +410,9 @@ class DirectXTestInput:
             self._x11.XFlush(dpy)
             return (time.perf_counter() - t0) * 1000.0
 
-    def hold(self, x: int, y: int, button: str = "left", ms: int = 500) -> float:
+    def hold(
+        self, x: int, y: int, button: str = "left", ms: int = 500, check: Callable[[], None] | None = None
+    ) -> float:
         """Press and hold a mouse button at (x, y) for ms milliseconds, then release."""
         btn = 3 if button == "right" else (2 if button == "middle" else 1)
         dur = max(0.05, min(int(ms), 5000) / 1000.0)
@@ -410,9 +423,11 @@ class DirectXTestInput:
             self._x11.XFlush(dpy)
             self._xtst.XTestFakeButtonEvent(dpy, btn, 1, 0)
             self._x11.XFlush(dpy)
-            time.sleep(dur)
-            self._xtst.XTestFakeButtonEvent(dpy, btn, 0, 0)
-            self._x11.XSync(dpy, 0)
+            try:
+                wait_checked(dur, check)
+            finally:
+                self._xtst.XTestFakeButtonEvent(dpy, btn, 0, 0)
+                self._x11.XSync(dpy, 0)
             return (time.perf_counter() - t0) * 1000.0
 
     def _resolve_keysym(self, dpy: int, key: str) -> tuple[int, bool]:
@@ -430,11 +445,13 @@ class DirectXTestInput:
         ks = self._x11.XStringToKeysym(mapped.encode())
         return int(self._x11.XKeysymToKeycode(dpy, ks)), False
 
-    def type_text(self, text: str) -> float:
+    def type_text(self, text: str, check: Callable[[str], None] | None = None) -> float:
         with self._lock:
             dpy, _ = self._ensure()
             t0 = time.perf_counter()
             for ch in text:
+                if check is not None:
+                    check(ch)
                 kc, need_shift = self._resolve_keysym(dpy, ch)
                 if not kc:
                     continue
@@ -1279,13 +1296,26 @@ def _is_overlay_window(win: dict[str, Any]) -> bool:
     return any(m in title or m in app for m in _OVERLAY_WINDOW_MARKERS)
 
 
+def _is_modesty_window(win: dict[str, Any]) -> bool:
+    """Modesty's app, its approval card, or its page in a browser. A click there can approve or send something."""
+    title = str(win.get("title") or "").strip().lower()
+    app = str(win.get("app_name") or "").strip().lower()
+    return app.startswith("modesty") or title == "modesty" or title.startswith("modesty ")
+
+
 class _GuardedInput:
-    """Refuses real input while a system prompt would receive it. Moving, reading and focusing still work."""
+    """Refuses real input while a system prompt would receive it. Moving, reading and focusing still work.
+
+    `check` raises when the input must not be sent, or no more of it. The slow actions also run it on the way.
+    """
 
     _GUARDED = frozenset({"click", "drag", "hold", "scroll", "type_text", "press_key", "hotkey"})
+    _SLOW = frozenset({"drag", "hold", "scroll", "type_text"})
 
-    def __init__(self, inp: Any, blocked: Callable[[], bool]) -> None:
-        self._inp, self._blocked = inp, blocked
+    def __init__(
+        self, inp: Any, blocked: Callable[[], bool] | None, check: Callable[..., None] | None = None
+    ) -> None:
+        self._inp, self._blocked, self._check = inp, blocked, check
 
     def __getattr__(self, name: str) -> Any:
         fn = getattr(self._inp, name)
@@ -1293,8 +1323,12 @@ class _GuardedInput:
             return fn
 
         def call(*args: Any, **kwargs: Any) -> Any:
-            if self._blocked():
+            if self._blocked is not None and self._blocked():
                 raise RuntimeError("a system prompt is open on the desktop, so nothing was sent")
+            if self._check is not None:
+                self._check()
+                if name in self._SLOW:
+                    kwargs["check"] = self._check
             return fn(*args, **kwargs)
 
         return call
@@ -1302,6 +1336,11 @@ class _GuardedInput:
 
 class UnifiedGhosthand:
     """Single unified daemon owning Xvfb :99, MIT-SHM, XTest, libatspi2, and in-process Dexter."""
+
+    _cancel_seq: int = 0
+    _takeover_seq: int = 0
+    _stop_lock = threading.Lock()
+    _request = threading.local()  # .scope is the ActionScope of the request this thread serves
 
     def __init__(self, ghost_display: str = DEFAULT_GHOST_DISPLAY, width: int = DEFAULT_WIDTH, height: int = DEFAULT_HEIGHT) -> None:
         self.ghost_display = ghost_display
@@ -1347,9 +1386,6 @@ class UnifiedGhosthand:
             "workspace": "ghost",
         }
         self._drag_anchor: tuple[int, int] | None = None
-        self._cancel_requested = threading.Event()
-        self._cancel_seq: int = 0
-        self._takeover_seq: int = 0
         self._reflex_lock = threading.Lock()
         self._last_reflex_bgr: dict[str, np.ndarray] = {}
         self._prefetch_snap: dict[str, tuple[float, int, int, dict[str, Any]]] = {}
@@ -1705,10 +1741,30 @@ class UnifiedGhosthand:
                             self._coach_proc = None
         return {"ok": True, **payload, "ttl_s": round(ttl, 2)}
 
+    def request_stop(self) -> int:
+        """End all clicking and typing under way. What starts after this is not affected."""
+        with self._stop_lock:
+            self._cancel_seq += 1
+            return self._cancel_seq
+
+    @contextlib.contextmanager
+    def action_scope(
+        self, caller_gone: Callable[[], bool] | None = None, *, must_name_window: bool = False
+    ) -> Iterator[ActionScope]:
+        """Everything this thread does on the screen inside the block belongs to one request."""
+        scope = ActionScope(lambda: self._cancel_seq, caller_gone, must_name_window=must_name_window)
+        self._request.scope = scope
+        try:
+            yield scope
+        finally:
+            self._request.scope = None
+
+    def _current_scope(self) -> ActionScope:
+        return getattr(self._request, "scope", None) or ActionScope(lambda: self._cancel_seq)
+
     def trigger_takeover(self, reason: str = "human_takeover") -> dict[str, Any]:
         """Immediate human-takeover kill-switch (double-Esc or physical mouse nudge)."""
-        self._cancel_requested.set()
-        self._cancel_seq += 1
+        self.request_stop()
         self._takeover_seq += 1
         try:
             self.coach_highlight(clear=True)
@@ -1942,6 +1998,93 @@ class UnifiedGhosthand:
                 continue
         return canvas, (time.perf_counter() - t0) * 1000.0
 
+    def _in_front(self, window_id: int) -> bool:
+        assert self.gnome_windows is not None
+        self.gnome_windows.invalidate()
+        rows = self.gnome_windows.list_windows() or []
+        return any(w["focused"] and w["window_id"] == window_id for w in rows)
+
+    def _keyboard_window(
+        self, inp: Any, scope: ActionScope, title: str | None, pid: int | None
+    ) -> dict[str, Any] | None:
+        """The desktop window the keys are meant for, brought to the front. None if the desktop can't say."""
+        rows = self.list_windows("desktop")
+        front = next((w for w in rows if w.get("focused")), None)
+        if title or pid is not None:
+            win = self.resolve_window("desktop", window_title=title, pid=pid)
+            if win is None:
+                raise RuntimeError(f"Window not found for typing (title={title!r}, pid={pid!r})")
+        elif scope.window is not None:
+            # An earlier step may have opened another window of the same app, such as a dialog.
+            win = front if front is not None and front["pid"] == scope.window["pid"] else scope.window
+        elif scope.must_name_window:
+            raise RuntimeError(
+                "say which window this is for with window_title or pid. Another window may be in front by now, "
+                "so nothing was sent"
+            )
+        else:
+            return front
+        if "focused" not in win:  # plain X11 does not say which window is in front
+            inp.focus_window(int(win["window_id"]))
+            return None
+        if not win["focused"]:
+            inp.focus_window(int(win["window_id"]))
+            deadline = time.monotonic() + 0.3
+            while not self._in_front(int(win["window_id"])) and time.monotonic() < deadline:
+                time.sleep(0.03)
+        return win
+
+    def _keyboard_check(self, scope: ActionScope, win: dict[str, Any] | None) -> Callable[..., None]:
+        """Run before each character. Raises on a stop, or once `win` is not the window that gets the keys."""
+        looked_at = 0.0
+
+        def check(ch: str = "\n") -> None:
+            nonlocal looked_at
+            scope.check()
+            # Enter and Tab can send or submit, so look right before those. Asking takes a few ms.
+            if win is None or (ch not in "\n\t" and time.monotonic() - looked_at < 0.04):
+                return
+            if not self._in_front(int(win["window_id"])):
+                raise InputStopped(f"{win['title']!r} is not the window in front, so no more keys were sent")
+            looked_at = time.monotonic()
+
+        return check
+
+    def _aim_click(
+        self,
+        inp: Any,
+        step: dict[str, Any],
+        scope: ActionScope,
+        win: dict[str, Any] | None,
+        *,
+        named: bool,
+        background: bool,
+    ) -> None:
+        """Before a real click on the desktop: bring a named window forward, and keep an agent out of Modesty."""
+        by_position = step.get("x") is not None and step.get("y") is not None
+        if named:
+            if win is None:
+                raise RuntimeError("Window not found for the click, so nothing was clicked")
+            if by_position and not background and not win.get("focused"):
+                inp.focus_window(int(win["window_id"]))
+            return
+        if not scope.must_name_window or scope.window is not None:
+            return
+        if by_position:
+            x, y = int(step["x"]), int(step["y"])
+            under = [
+                w for w in self.list_windows("desktop")
+                if not _is_overlay_window(w)
+                and 0 <= x - w["bounds"]["x"] < w["bounds"]["w"]
+                and 0 <= y - w["bounds"]["y"] < w["bounds"]["h"]
+            ]
+            win = max(under, key=lambda w: int(w.get("z_index") or 0), default=None)
+        if win is not None and _is_modesty_window(win):
+            raise RuntimeError(
+                "Modesty's own window is in front there, so nothing was clicked. Pass window_title or pid for the "
+                "window you mean"
+            )
+
     def _exec_single_step(
         self,
         step: dict[str, Any],
@@ -1958,12 +2101,17 @@ class UnifiedGhosthand:
         inp = self.ghost_input if workspace == "ghost" else self.desktop_input
         assert inp is not None
 
-        if workspace == "desktop" and eff_mode != "coach":
-            inp = _GuardedInput(inp, self.desktop_input_blocked)
+        scope = self._current_scope()
+        scope.check()
+        real_desktop = workspace == "desktop" and eff_mode != "coach"
+        if real_desktop and self.gnome_windows is not None:
+            self.gnome_windows.invalidate()  # which window is in front must be true now, not 0.3 s ago
+        raw, blocked = inp, self.desktop_input_blocked if real_desktop else None
+        inp = _GuardedInput(raw, blocked, scope.check)
 
         if action == "sleep":
             ms = max(0, min(int(step.get("ms") or 100), 10000))
-            time.sleep(ms / 1000.0)
+            wait_checked(ms / 1000.0, scope.check)
             return {"action": "sleep", "ok": True, "ms": ms}
 
         if action == "launch":
@@ -1980,15 +2128,21 @@ class UnifiedGhosthand:
             if w is None:
                 raise RuntimeError(f"Window not found for focus (title={title!r}, pid={pid!r})")
             ms = inp.focus_window(int(w["window_id"]))
+            scope.window = w
             return {"action": "focus", "ok": True, "window": w["title"], "dispatch_ms": round(ms, 3)}
+
+        if real_desktop and action in ("type", "type_text", "key", "press_key", "hotkey"):
+            win = self._keyboard_window(raw, scope, title, pid)
+            inp = _GuardedInput(raw, blocked, self._keyboard_check(scope, win))
 
         if action in ("type", "type_text"):
             text = str(step.get("text") or "")
-            w = self.resolve_window(workspace, window_title=title, pid=pid)
-            if w is None and (title or pid is not None):
-                raise RuntimeError(f"Window not found for typing (title={title!r}, pid={pid!r})")
-            if w is not None and (workspace == "ghost" or ((title or pid is not None) and not w.get("focused"))):
-                inp.focus_window(int(w["window_id"]))
+            if workspace == "ghost":
+                w = self.resolve_window(workspace, window_title=title, pid=pid)
+                if w is None and (title or pid is not None):
+                    raise RuntimeError(f"Window not found for typing (title={title!r}, pid={pid!r})")
+                if w is not None:
+                    inp.focus_window(int(w["window_id"]))
             ms = inp.type_text(text)
             return {"action": "type", "ok": True, "chars": len(text), "delivery": inp.delivery, "dispatch_ms": round(ms, 3)}
 
@@ -2032,6 +2186,9 @@ class UnifiedGhosthand:
             target_text = step.get("target_text")
             strategy_req = str(step.get("strategy") or "auto").lower()
             win = self.resolve_window(workspace, window_title=title, pid=pid)
+            if real_desktop:
+                named = bool(title) or pid is not None
+                self._aim_click(raw, step, scope, win, named=named, background=eff_mode == "background")
 
             # Coach / Dry-Run mode: resolve exact target pixels and draw an on-screen highlight instead of clicking!
             if eff_mode == "coach":
@@ -2260,8 +2417,7 @@ class UnifiedGhosthand:
 
         triggered: dict[str, Any] | None = None
         if gesture == "open_palm_stop":
-            self._cancel_requested.set()
-            self._cancel_seq += 1
+            self.request_stop()
             triggered = {"action": "cancel", "ok": True, "earcon": "stop"}
         elif gesture_click and gesture == "pinch_click" and conf >= 0.35:
             tx = int(snapped["cx"]) if snapped else px
@@ -2940,13 +3096,15 @@ class UnifiedGhosthand:
                     "in ONE call with zero focus stealing on workspace='ghost' (:99, default; live viewer http://127.0.0.1:8767/). "
                     "Supports actions: launch, close, focus, click, double_click, right_click, middle_click, move (hover), hold (long-press), drag, scroll, type, key, hotkey, sleep. "
                     "Uses direct C libatspi2 (~0.1 ms), GPU CUDA NCC cache (~0.4 ms), zero-JPEG in-process Dexter CUDA Graph (~30 ms), "
-                    "and direct libXtst typing (~0.4 ms). Returns visual_diff + exact change_bbox + ui_digest."
+                    "and direct libXtst typing (~0.4 ms). Returns visual_diff + exact change_bbox + ui_digest. "
+                    "On workspace='desktop' the user shares the screen, so type, key and hotkey need window_title or pid; "
+                    "they stop if another window comes to the front."
                 ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "workspace": {"type": "string", "enum": ["ghost", "desktop"], "description": "'ghost' (default, isolated :99) or 'desktop' (:0)."},
-                        "window_title": {"type": "string", "description": "Default target window title substring."},
+                        "window_title": {"type": "string", "description": "Target window title substring. type, key and hotkey on 'desktop' need this or pid."},
                         "pid": {"type": "integer", "description": "Default target PID."},
                         "action": {"type": "string", "enum": ["launch", "close", "focus", "click", "double_click", "right_click", "middle_click", "move", "hold", "drag", "scroll", "type", "key", "hotkey", "sleep"]},
                         "button": {"type": "string", "enum": ["left", "right", "middle"], "description": "Mouse button for hold/middle_click steps (default left)."},
@@ -3221,6 +3379,7 @@ class UnifiedGhosthand:
                 disp_ms = 0.0
                 results: list[dict[str, Any]] = []
                 failed = 0
+                stopped = False
                 last_elements: list[dict[str, Any]] | None = None
                 for idx, st in enumerate(step_list, 1):
                     try:
@@ -3242,6 +3401,7 @@ class UnifiedGhosthand:
                         results.append({"step": idx, **r})
                     except Exception as err:
                         failed += 1
+                        stopped = isinstance(err, InputStopped)
                         results.append({"step": idx, "action": st.get("action"), "ok": False, "error": str(err)})
                         break
 
@@ -3288,6 +3448,7 @@ class UnifiedGhosthand:
                     "steps_executed": len(results),
                     "steps_succeeded": sum(1 for r in results if r.get("ok")),
                     "steps_failed": failed,
+                    **({"stopped": True} if stopped else {}),
                     "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                     "results": results,
                     "visual_diff": vdiff,
@@ -3747,7 +3908,22 @@ def make_handler(
             if not isinstance(body, dict):
                 self._send_json(400, {"ok": False, "error": "JSON body must be an object"})
                 return
+            agent = path == "/mcp"  # voice, gaze and the reflex loop act at once and send their own /cancel
+            with rt.action_scope(self._caller_gone if agent else None, must_name_window=agent):
+                try:
+                    self._answer_post(path, body)
+                except (BrokenPipeError, ConnectionResetError):
+                    self.close_connection = True  # the caller is gone, so there is nobody to answer
 
+        def _caller_gone(self) -> bool:
+            try:
+                return self.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
+            except BlockingIOError:
+                return False  # still connected, with nothing more to say
+            except OSError:
+                return True
+
+        def _answer_post(self, path: str, body: dict[str, Any]) -> None:
             if path == "/mcp":
                 method = body.get("method")
                 req_id = body.get("id")
@@ -3876,9 +4052,7 @@ def make_handler(
                     self._send_json(400, {"ok": False, "error": str(err)})
                 return
             if path == "/cancel":
-                rt._cancel_requested.set()
-                rt._cancel_seq += 1
-                self._send_json(200, {"ok": True, "cancelled": True, "cancel_seq": rt._cancel_seq})
+                self._send_json(200, {"ok": True, "cancelled": True, "cancel_seq": rt.request_stop()})
                 return
             if path == "/takeover":
                 self._send_json(200, rt.trigger_takeover(reason=str(body.get("reason") or "human_takeover")))

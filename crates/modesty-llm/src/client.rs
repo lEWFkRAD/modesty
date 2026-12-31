@@ -98,6 +98,8 @@ struct BasaltEndpoints {
     status_url: String,
     models_url: String,
     chat_url: String,
+    /// Modesty found this server by itself. It gets no key, token or folder name.
+    found: bool,
 }
 
 impl BasaltEndpoints {
@@ -108,6 +110,7 @@ impl BasaltEndpoints {
             models_url: format!("{base}/models"),
             chat_url: format!("{base}/chat/completions"),
             base_url: base,
+            found: false,
         }
     }
 }
@@ -285,7 +288,19 @@ impl BasaltClient {
     /// Update the base URL (e.g. `http://127.0.0.1:8012/v1`) across all clones of this client
     /// without restarting the process, and invalidate any cached status.
     pub fn set_base_url(&self, base_url: &str) {
-        let next = BasaltEndpoints::from_base_url(base_url);
+        self.set_endpoints(BasaltEndpoints::from_base_url(base_url));
+    }
+
+    /// Like [`Self::set_base_url`], for a server that nobody set up in Modesty. Whatever listens
+    /// there gets no key, token or folder name.
+    pub fn use_found_server(&self, base_url: &str) {
+        self.set_endpoints(BasaltEndpoints {
+            found: true,
+            ..BasaltEndpoints::from_base_url(base_url)
+        });
+    }
+
+    fn set_endpoints(&self, next: BasaltEndpoints) {
         if next.base_url.is_empty() {
             return;
         }
@@ -293,6 +308,11 @@ impl BasaltClient {
             *guard = next;
         }
         self.invalidate_status_cache();
+    }
+
+    /// The server in use was found, nobody set it up in Modesty.
+    pub fn on_found_server(&self) -> bool {
+        self.endpoints.read().map_or(true, |e| e.found)
     }
 
     /// Who runs the tools: the engine itself (`kernel_merge`) or Modesty (`off`). Setup changes
@@ -384,11 +404,14 @@ impl BasaltClient {
         &self,
         mut req: reqwest::RequestBuilder,
     ) -> reqwest::RequestBuilder {
-        if let Some(ref kt) = self.kernel_token_header {
-            req = req.header("X-Basalt-Kernel-Token", kt.clone());
-        }
         if let Ok(tir) = reqwest::header::HeaderValue::from_str(&self.tir_mode()) {
             req = req.header("X-Basalt-TIR", tir);
+        }
+        if self.on_found_server() {
+            return req;
+        }
+        if let Some(ref kt) = self.kernel_token_header {
+            req = req.header("X-Basalt-Kernel-Token", kt.clone());
         }
         if let Some(ref cwd) = self.default_cwd_header {
             req = req.header("X-Basalt-Cwd", cwd.clone());
@@ -412,6 +435,9 @@ impl BasaltClient {
         mut req: reqwest::RequestBuilder,
     ) -> reqwest::RequestBuilder {
         req = req.header("X-Basalt-TIR", "off");
+        if self.on_found_server() {
+            return req;
+        }
         let token = self.local_api_key.read().ok().and_then(|g| g.clone());
         if let Some(tok) = token {
             req.header(reqwest::header::AUTHORIZATION, bearer_auth_header(&tok))
@@ -1698,6 +1724,40 @@ mod tir_worker_header_tests {
         let (client, _dir) = worker_header_client(None, true);
         let req = client.apply_local_auth(client.http.get("http://127.0.0.1:9/v1/models"));
         assert_eq!(worker_header_of(req), None);
+    }
+
+    #[test]
+    fn a_found_server_gets_no_key_token_or_folder_name() {
+        let (client, _dir) = worker_header_client(Some("laptop"), true);
+        client.set_local_api_key(Some("not-for-others".to_string()));
+        let secret_headers = |client: &BasaltClient| {
+            let get = || client.http.get(client.status_url());
+            let requests = [
+                client.apply_local_auth(get()),
+                client.apply_local_auth_no_tir(get()),
+            ];
+            requests.map(|req| {
+                let built = req.build().unwrap();
+                let private = [
+                    "Authorization",
+                    "X-Basalt-Kernel-Token",
+                    "X-Basalt-Cwd",
+                    "X-Barbatos-Tir-Worker",
+                ];
+                private
+                    .iter()
+                    .filter(|name| built.headers().contains_key(**name))
+                    .count()
+            })
+        };
+        assert_eq!(secret_headers(&client), [4, 1]);
+
+        client.use_found_server("http://127.0.0.1:11434/v1");
+        assert_eq!(secret_headers(&client), [0, 0]);
+        assert_eq!(secret_headers(&client.clone_handle()), [0, 0]);
+
+        client.set_base_url("http://127.0.0.1:8010/v1");
+        assert_eq!(secret_headers(&client), [4, 1]);
     }
 
     #[test]

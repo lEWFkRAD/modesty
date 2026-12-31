@@ -15,6 +15,12 @@ use crate::personas::persona_by_name;
 // ---------------------------------------------------------------------------
 
 pub(crate) const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8010/v1";
+
+/// True for the default address, also when it was written with a slash at the end.
+pub(crate) fn is_default_base_url(url: &str) -> bool {
+    url.trim().trim_end_matches('/') == DEFAULT_BASE_URL
+}
+
 /// The model name that settings got up to 1.0.1 when nobody had chosen one.
 const FORMERLY_ASSUMED_MODEL: &str = "qwen4-35b-a3b";
 pub(crate) const DEFAULT_TIR_MODE: &str = "kernel_merge";
@@ -1116,7 +1122,7 @@ impl ModestyConfig {
         let text = std::fs::read_to_string(path)?;
         let mut cfg: ModestyConfig = toml::from_str(&text)?;
         // Nobody chose this. Where it really runs, it is found again.
-        if cfg.model == FORMERLY_ASSUMED_MODEL && cfg.base_url == DEFAULT_BASE_URL {
+        if cfg.model == FORMERLY_ASSUMED_MODEL && is_default_base_url(&cfg.base_url) {
             cfg.model.clear();
         }
         cfg.enforce_api_key_slot()?;

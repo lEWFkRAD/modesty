@@ -46,7 +46,7 @@ async fn look_for_running(
 ) -> Option<String> {
     // Somebody who set another address or a key wants that server and no other.
     let others: &[&str] =
-        if cfg.base_url == crate::config::DEFAULT_BASE_URL && cfg.api_key.is_none() {
+        if crate::config::is_default_base_url(&cfg.base_url) && cfg.api_key.is_none() {
             &USUAL_MODEL_SERVERS
         } else {
             &[]
@@ -57,13 +57,18 @@ async fn look_for_running(
     } else {
         "off"
     };
-    point_at(basalt, &running.base_url, tir_mode);
+    point_at(cfg, basalt, &running.base_url, tir_mode);
     Some(running.model)
 }
 
-fn point_at(basalt: &BasaltClient, base_url: &str, tir_mode: &str) {
-    if basalt.base_url() != base_url.trim_end_matches('/') {
-        basalt.set_base_url(base_url);
+fn point_at(cfg: &ModestyConfig, basalt: &BasaltClient, base_url: &str, tir_mode: &str) {
+    let base_url = base_url.trim_end_matches('/');
+    if basalt.base_url() != base_url {
+        if base_url == cfg.base_url.trim().trim_end_matches('/') {
+            basalt.set_base_url(base_url);
+        } else {
+            basalt.use_found_server(base_url);
+        }
     }
     if basalt.tir_mode() != tir_mode {
         basalt.set_tir_mode(tir_mode);
@@ -103,7 +108,8 @@ impl ModestyRuntime {
                 if search.found && search.misses == 1 {
                     return current;
                 }
-                point_at(&self.basalt, &self.config.base_url, &self.config.tir_mode);
+                let (cfg, basalt) = (&self.config, &self.basalt);
+                point_at(cfg, basalt, &cfg.base_url, &cfg.tir_mode);
                 String::new()
             }
         };

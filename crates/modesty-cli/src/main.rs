@@ -2100,7 +2100,7 @@ fn cmd_jobs(cli: &Cli, action: JobsAction) -> Result<()> {
     let current_pin =
         probe_status_pin(&cfg.base_url, env!("CARGO_PKG_VERSION")).unwrap_or_else(|_| {
             let model = if cfg.model.trim().is_empty() {
-                "inkling2-mini-rsi-v7"
+                "unknown"
             } else {
                 cfg.model.as_str()
             };

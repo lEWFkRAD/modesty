@@ -66,6 +66,7 @@ fn a_new_install_has_no_model() {
         "",
         "nobody chose this"
     );
+    assert_eq!(load("http://127.0.0.1:8010/v1/", assumed), "");
     assert_eq!(load("http://127.0.0.1:8012/v1", assumed), assumed);
     assert_eq!(load("http://127.0.0.1:8010/v1", "my-model"), "my-model");
 }
@@ -109,6 +110,20 @@ async fn uses_the_running_model_and_follows_its_server() {
     assert_eq!(look_again(&rt).await, "");
     on.store(true, Ordering::SeqCst);
     assert_eq!(look_again(&rt).await, "glimmer-1.5-abliterated");
+}
+
+#[test]
+fn only_the_server_from_the_settings_counts_as_set_up() {
+    let cfg = ModestyConfig {
+        base_url: "http://127.0.0.1:8010/v1/".to_string(),
+        ..ModestyConfig::default()
+    };
+    let basalt = BasaltClient::new(&cfg);
+    assert!(!basalt.on_found_server());
+    point_at(&cfg, &basalt, "http://127.0.0.1:11434/v1", "off");
+    assert!(basalt.on_found_server());
+    point_at(&cfg, &basalt, &cfg.base_url, &cfg.tir_mode);
+    assert!(!basalt.on_found_server());
 }
 
 #[tokio::test]
